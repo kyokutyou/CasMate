@@ -1,7 +1,26 @@
 import { expect, it } from 'vitest';
 import { createDefaultDocument, createPreset, obsPresets, parseDocument } from '../src/shared/obs-style';
 import { createObsDesignPreset, validateObsDesign } from '../src/shared/obs-design';
+import { clockPresets, defaultClockDesign, validateClockDesign } from '../src/shared/obs-clock';
 import { generateCss } from '../src/renderer/obs-style-editor/css';
+
+it('通常時計とアニメーション時計の全9種を往復し、古い外観の形式と独立HTMLの互換性を保つ', () => {
+  expect(clockPresets.map(preset => preset.label)).toEqual(['シンプル', '放送風', 'デジタル', '手帳風',
+    '星図儀', 'パタパタ時計', '潮の硝子', '花ごよみ', '深夜の発車標']);
+  for (const { design } of clockPresets) {
+    expect(validateClockDesign(JSON.parse(JSON.stringify(design)))).toEqual(design);
+    expect(validateClockDesign(design).style.border).not.toBe(design.style.border);
+  }
+  expect(() => validateClockDesign({ ...defaultClockDesign, dateColor: 'inherit' })).toThrow();
+  for (const animation of ['unknown', '', null, false, undefined]) {
+    expect(() => validateClockDesign({ ...defaultClockDesign, animation })).toThrow();
+  }
+  expect(validateClockDesign(defaultClockDesign)).not.toHaveProperty('animation');
+  expect(() => validateClockDesign({ ...defaultClockDesign, dateFontSize: 201 })).toThrow();
+  expect(() => validateClockDesign({ ...defaultClockDesign, style: { ...defaultClockDesign.style, unknown: true } })).toThrow();
+  const standalone = createDefaultDocument();
+  expect(() => parseDocument(JSON.stringify({ ...standalone, designs: { ...standalone.designs, clock: defaultClockDesign } }))).toThrow();
+});
 
 it('両表示に同名の10種類を提供し、全プリセットを既存形式で往復できる', () => {
   expect(obsPresets.map(item => item.label)).toEqual(['標準', '明るいカード', '背景なし', 'ダークカード', 'くっきり縁取り', 'パステル', 'ネオン', 'レトロ端末', '和風', '高視認性']);

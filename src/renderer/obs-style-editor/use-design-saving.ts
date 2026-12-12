@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ObsCommentDesign, ObsSpeechDesign } from '../../shared/obs-design';
 
-export function useDesignSaving(value: ObsCommentDesign | ObsSpeechDesign, save: (value: ObsCommentDesign | ObsSpeechDesign) => Promise<unknown>) {
+export function useDesignSaving<T>(value: T, save: (value: T) => Promise<unknown>, delayMs = 500) {
   const serialized = JSON.stringify(value);
   const saved = useRef(serialized);
   const latest = useRef({ value, serialized, save });
@@ -31,11 +30,12 @@ export function useDesignSaving(value: ObsCommentDesign | ObsSpeechDesign, save:
       return;
     }
     setStatus(current => ({ ...current, pending: true, error: '' }));
-    timer.current = setTimeout(() => { void persist(); }, 500);
+    if (delayMs === 0) void persist();
+    else timer.current = setTimeout(() => { void persist(); }, delayMs);
     return () => clearTimeout(timer.current);
-  }, [serialized, persist]);
+  }, [serialized, persist, delayMs]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; clearTimeout(timer.current); }; }, []);
-  const adopt = useCallback((remote: ObsCommentDesign | ObsSpeechDesign) => {
+  const adopt = useCallback((remote: T) => {
     saved.current = JSON.stringify(remote);
     setStatus({ pending: false, error: '', saved: saved.current });
   }, []);

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { build } from 'vite';
 import { ReactionController, type ReactionDesktop } from '../src/main/reactions/reaction-controller';
 import { ReactionFrames } from '../src/main/reactions/reaction-frames';
-import { defaultReactionSettings, type ReactionWindow, type ReactionSettings } from '../src/shared/listener-reactions';
+import { defaultReactionSettings, reactionWindowChoiceKey, defaultReactionSizePercent, REACTION_SIZE_GROUPS, type ReactionEvent, type ReactionWindow, type ReactionSettings } from '../src/shared/listener-reactions';
 import type { ObsVisualReader } from '../src/main/obs/obs-visual';
 import { reactionSourceRegion, reactionViewport } from '../src/main/reactions/reaction-geometry';
 import { ReactionPublicServer, createReactionPublicApplication } from '../src/main/reactions/reaction-public-server';
@@ -19,8 +19,200 @@ import { ReactionPublication, type ReactionPublicationServer } from '../src/main
 import type { TunnelCallbacks } from '../src/main/poll/srv-us-tunnel';
 import { LocalAccess } from '../src/main/server/local-access';
 import { REACTION_STICKERS } from '../src/shared/reaction-stickers';
-import { ReactionStickerPlacement } from '../src/main/reactions/reaction-sticker-placement';
+import { ReactionStickerPlacement, reactionStickerSize } from '../src/main/reactions/reaction-sticker-placement';
 const cleanup: (() => Promise<void>)[] = [];
+it('freezes each accepted size across all reaction kinds and keeps PC and OBS sizes equal', async () => {
+  const f = await fixture(); await f.select(); await f.controller.startDesktop(); f.controller.setOnline(true);
+  const events: ReactionEvent[] = [];
+  f.controller.subscribe((type, data) => { if (type === 'reaction' && 'kind' in data) events.push(data); });
+  const sizes = { point: 25, area: 75, emotion: 125, cheer: 150, sticker: 200 };
+  await f.controller.configureSize(sizes);
+  const frameId = f.frames.publicMetadata()!.id;
+  const payloads = [
+    { kind: 'point', frameId, x: .4, y: .6 },
+    { kind: 'arrow', frameId, from: {x:.2,y:.3}, to: {x:.7,y:.6} },
+    { kind: 'area', frameId, shape: 'ellipse', area: {x:.2,y:.3,width:.4,height:.2} },
+    { kind: 'heart' }, { kind: 'clap' }, { kind: 'cheer' }, { kind: 'sticker', sticker: 'surprise' },
+  ];
+  for (const payload of payloads) await f.controller.react(payload);
+  expect(events.map(event => event.sizeScale)).toEqual([.25, .25, .75, 1.25, 1.25, 1.5, 2]);
+  expect(f.desktop.marker).toHaveBeenLastCalledWith(expect.objectContaining({x:.4,y:.6,sizeScale:.25,at:events[0].at}));
+  expect(vi.mocked(f.desktop.reaction).mock.calls.map(([event]) => event.sizeScale)).toEqual([.25, .75, 1.25, 1.25, 1.5, 2]);
+  expect(events[1]).toMatchObject({from:{x:.2,y:.3},to:{x:.7,y:.6}});
+  expect(events[2]).toMatchObject({area:{x:.2,y:.3,width:.4,height:.2}});
+  expect(events[6].stickerPlacement).toMatchObject(reactionStickerSize(32,18,2));
+  await f.controller.configureSize(defaultReactionSizePercent());
+  expect(events.map(event => event.sizeScale)).toEqual([.25, .25, .75, 1.25, 1.25, 1.5, 2]);
+  await f.controller.react({kind:'heart'}); expect(events.at(-1)?.sizeScale).toBe(1);
+  for (const payload of [{kind:'heart',sizeScale:2},{kind:'cheer',testAnchor:{x:.5,y:.5}},{kind:'sticker',sticker:'surprise',sizePercent:sizes}]) {
+    await expect(f.controller.react(payload)).rejects.toMatchObject({status:400});
+  }
+});
+it('applies sizes only after successful persistence without stopping PC or changing the image generation', async () => {
+  const f = await fixture(); await f.select(); await f.controller.startDesktop(); f.controller.setOnline(true);
+  const before = f.controller.view({status:'online',url:null,message:''}), events: ReactionEvent[] = [];
+  f.controller.subscribe((type,data) => { if (type === 'reaction' && 'kind' in data) events.push(data); });
+  const save = f.store.save.getMockImplementation()!; let finish!: () => void;
+  f.store.save.mockImplementationOnce(settings => new Promise<void>(resolve => { finish = () => { void save(settings).then(resolve); }; }));
+  const sizes = {...defaultReactionSizePercent(), emotion:200}, saving = f.controller.configureSize(sizes);
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  await f.controller.react({kind:'heart'}); expect(events.at(-1)?.sizeScale).toBe(1);
+  finish(); await saving;
+  await f.controller.react({kind:'heart'}); expect(events.at(-1)?.sizeScale).toBe(2);
+  const after = f.controller.view({status:'online',url:null,message:''});
+  expect(after.desktop).toEqual(before.desktop); expect(after.generation).toBe(before.generation);
+  expect(after.settings.binding).toEqual(before.settings.binding); expect(after.publication).toEqual(before.publication);
+  f.store.save.mockRejectedValueOnce(new Error('disk'));
+  await expect(f.controller.configureSize(defaultReactionSizePercent())).rejects.toThrow('disk');
+  await f.controller.react({kind:'heart'}); expect(events.at(-1)?.sizeScale).toBe(2);
+});
+it('retains active sticker placement history when the saved sticker size changes', async () => {
+  const f = await fixture(); f.controller.setOnline(true);
+  const events: ReactionEvent[] = [], placement = new ReactionStickerPlacement();
+  f.controller.subscribe((type,data) => { if (type === 'reaction' && 'kind' in data) events.push(data); });
+  await f.controller.react({kind:'sticker',sticker:'surprise'});
+  const first = events[0];
+  expect(first.stickerPlacement).toEqual(placement.choose(`${first.instance}:${first.sequence}`,0,3800,32,18,1));
+  await f.controller.configureSize({...defaultReactionSizePercent(),sticker:200});
+  await f.controller.react({kind:'sticker',sticker:'surprise'});
+  const second = events[1];
+  expect(second.stickerPlacement).toEqual(placement.choose(`${second.instance}:${second.sequence}`,0,3800,32,18,2));
+  expect(first.sizeScale).toBe(1); expect(second.sizeScale).toBe(2);
+});
+it.each(['size-first', 'range-first'])('retains the latest sizes across queued stale desktop candidates (%s)', async order => {
+  const f = await fixture(); await f.select();
+  const stale = {...f.saved(),insets:{left:12,top:0,right:0,bottom:0}}, sizes = {...defaultReactionSizePercent(),point:175};
+  const save = f.store.save.getMockImplementation()!; let finish!: () => void;
+  f.store.save.mockImplementationOnce(settings => new Promise<void>(resolve => { finish = () => { void save(settings).then(resolve); }; }));
+  const first = order === 'size-first' ? f.controller.configureSize(sizes) : f.controller.update(stale);
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  const second = order === 'size-first' ? f.controller.update(stale) : f.controller.configureSize(sizes);
+  finish(); await Promise.all([first,second]);
+  expect(f.saved().sizePercent).toEqual(sizes); expect(f.saved().insets.left).toBe(12);
+  await f.controller.configureListenerPreview({mode:'twitch',twitchChannel:'caster',youtubeVideoId:''});
+  await f.controller.detect(target.id);
+  expect(f.saved().sizePercent).toEqual(sizes);
+});
+it.each([false,true])('rebases size saves onto OBS invalidation and retains the previous size on a failed rebase (%s)', async failRebase => {
+  const f = await fixture(); await f.select(); await f.controller.configurePublishStart(true);
+  const sizes = {...defaultReactionSizePercent(),point:150}, save = f.store.save.getMockImplementation()!;
+  let finish!: () => void;
+  f.store.save.mockImplementationOnce(settings => new Promise<void>(resolve => { finish = () => { void save(settings).then(resolve); }; }));
+  if (failRebase) f.store.save.mockRejectedValueOnce(new Error('rebase failed'));
+  const saving = f.controller.configureSize(sizes), outcome = failRebase ? expect(saving).rejects.toThrow('rebase failed') : saving;
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  f.controller.obsChanged('SceneItemTransformChanged',{sceneName:'scene',sceneItemId:7});
+  finish(); await outcome;
+  const state = f.controller.view({status:'off',url:null,message:''});
+  expect(state.settings.binding?.context).toBe('invalid'); expect(f.saved().binding?.context).toBe('invalid');
+  expect(state.settings.sizePercent).toEqual(failRebase ? defaultReactionSizePercent() : sizes);
+  expect(f.saved().sizePercent).toEqual(state.settings.sizePercent);
+});
+it('sends all five private test representatives to the valid PC region without public or placement history effects', async () => {
+  const f = await fixture(); await f.select();
+  await f.controller.update({...f.saved(),region:{x:.05,y:.1,width:.3,height:.4}}); await f.controller.startDesktop();
+  const sizes = {point:25,area:50,emotion:125,cheer:150,sticker:200}; await f.controller.configureSize(sizes);
+  const before = f.controller.publicView(), listener = vi.fn(); f.controller.subscribe(listener);
+  for (const group of REACTION_SIZE_GROUPS) f.controller.testDesktop({group});
+  const marker = vi.mocked(f.desktop.marker).mock.calls.at(-1)![0];
+  expect(marker.x).toBeCloseTo(.5); expect(marker.y).toBeCloseTo(.5); expect(marker.sizeScale).toBe(.25);
+  const sent = vi.mocked(f.desktop.reaction).mock.calls.map(([event]) => event);
+  expect(sent.map(event => event.kind)).toEqual(['area','heart','cheer','sticker']);
+  expect(sent.map(event => event.sizeScale)).toEqual([.5,1.25,1.5,2]);
+  for (const event of sent) {
+    expect(event).toMatchObject({accepting:true,frame:{canvasWidth:32,canvasHeight:18}});
+    expect(event.testAnchor?.x).toBeCloseTo(.2); expect(event.testAnchor?.y).toBeCloseTo(.3);
+  }
+  expect(sent[0].shape).toBe('ellipse');
+  for (const [key,value] of Object.entries({x:.125,y:.2,width:.15,height:.2})) expect(sent[0].area?.[key as keyof import('../src/shared/listener-reactions').ReactionRegion]).toBeCloseTo(value);
+  expect(sent[3].stickerPlacement).toMatchObject(reactionStickerSize(32,18,2));
+  expect(listener).not.toHaveBeenCalled(); expect(f.controller.publicView()).toEqual(before);
+  f.controller.setOnline(true); const events: ReactionEvent[]=[];
+  f.controller.subscribe((type,data) => { if (type === 'reaction' && 'kind' in data) events.push(data); });
+  await f.controller.react({kind:'sticker',sticker:'surprise'});
+  const event = events[0];
+  expect(event.stickerPlacement).toEqual(new ReactionStickerPlacement().choose(`${event.instance}:${event.sequence}`,0,3800,32,18,2));
+  expect(event).not.toHaveProperty('testAnchor');
+});
+it('authenticates size settings and private tests and rejects incomplete maps or unexpected test keys', async () => {
+  const f = await fixture(); await f.select(); await f.controller.startDesktop();
+  const app = express(), access = new LocalAccess(13579,'management-token'); app.use(access.requireHost,express.json());
+  const publication = {view:()=>({status:'off' as const,url:null,message:''}),start:async()=>undefined,stop:async()=>undefined};
+  registerReactionManagementRoutes(app,{controller:f.controller,publication},access.requireManagementRead,access.requireOperation);
+  const post = (action:string) => request(app).post(`/api/management/reactions/${action}`).set('Host','127.0.0.1:13579').set('Origin','http://127.0.0.1:13579').set('X-CasMate-Token','management-token');
+  const { settings, generation, desktop } = f.controller.view(publication.view());
+  const edit = { settings, generation, operationToken:desktop.operationToken, rangeEdited:false };
+  expect((await post('settings').send({ ...edit, generation:'0' })).status).toBe(400);
+  expect((await post('settings').send({ ...edit, operationToken:'retired' })).status).toBe(409);
+  const responseToEdit = await post('settings').send({ ...edit, settings:{ ...settings, region:{ x:0, y:0, width:.5, height:.5 } } });
+  expect(responseToEdit.status).toBe(200);
+  expect(responseToEdit.body.settings.region).toEqual(settings.region);
+  const sizes = {...defaultReactionSizePercent(),point:125};
+  for (const action of ['size-settings','test']) expect((await request(app).post(`/api/management/reactions/${action}`).set('Host','127.0.0.1:13579').send(action === 'test' ? {group:'point'} : sizes)).status).toBe(403);
+  for (const value of [{point:125},{...sizes,point:24},{...sizes,point:200.1},{...sizes,point:'100'},{...sizes,extra:100}]) expect((await post('size-settings').send(value)).status).toBe(400);
+  const response = await post('size-settings').send(sizes); expect(response.status).toBe(200); expect(response.body.settings.sizePercent).toEqual(sizes);
+  expect(f.controller.publicView()).not.toHaveProperty('sizePercent');
+  for (const value of [{group:'arrow'},{group:null},{group:'point',sizeScale:2},{group:'sticker',sticker:'danger'}]) expect((await post('test').send(value)).status).toBe(400);
+  expect((await post('test').send({})).status).toBe(200);
+  expect(f.desktop.marker).toHaveBeenLastCalledWith(expect.objectContaining({sizeScale:1.25}));
+  for (const group of REACTION_SIZE_GROUPS) expect((await post('test').send({group})).status).toBe(200);
+  expect(f.controller.publicView()).toMatchObject({sequence:0,counts:{point:0,heart:0,sticker:0}});
+});
+it('centers private tests inside a cropped PC capture while preserving the ordinary sticker size', async () => {
+  const f = await fixture(), normal = vi.mocked(f.read.request).getMockImplementation()!;
+  vi.mocked(f.read.request).mockImplementation(async (type,data) => {
+    const value = await normal(type,data);
+    if (type === 'GetSceneItemList') for (const item of value.sceneItems as Record<string,unknown>[]) item.sceneItemTransform = {...transform,positionX:28,scaleX:.5,scaleY:.5};
+    return value;
+  });
+  await f.controller.detect(target.id); await f.controller.startDesktop();
+  expect(f.saved().region).toEqual({x:.875,y:0,width:.125,height:.5});
+  await f.controller.configureSize({...defaultReactionSizePercent(),sticker:200});
+  f.controller.testDesktop();
+  expect(f.desktop.marker).toHaveBeenLastCalledWith(expect.objectContaining({x:.125,y:.5,region:{x:.875,y:0,width:.5,height:.5}}));
+  f.controller.testDesktop({group:'sticker'});
+  expect(f.desktop.reaction).toHaveBeenLastCalledWith(expect.objectContaining({testAnchor:{x:.9375,y:.25},stickerPlacement:expect.objectContaining(reactionStickerSize(32,18,2))}));
+});
+it.each([
+  {positionX:31.6,positionY:0,possible:true},
+  {positionX:0,positionY:17.8,possible:true},
+  {positionX:31.84,positionY:0,possible:false},
+  {positionX:0,positionY:17.91,possible:false},
+])('draws a valid centered private area or explains insufficient visible capture space at $positionX,$positionY', async ({positionX,positionY,possible}) => {
+  const f = await fixture(), normal = vi.mocked(f.read.request).getMockImplementation()!;
+  vi.mocked(f.read.request).mockImplementation(async (type,data) => {
+    const value = await normal(type,data);
+    if (type === 'GetSceneItemList') for (const item of value.sceneItems as Record<string,unknown>[]) item.sceneItemTransform = {...transform,positionX,positionY,scaleX:.5,scaleY:.5};
+    return value;
+  });
+  await f.controller.detect(target.id); await f.controller.startDesktop();
+  const before = f.controller.publicView();
+  if (possible) {
+    f.controller.testDesktop({group:'area'});
+    const event = vi.mocked(f.desktop.reaction).mock.calls.at(-1)![0], region = f.saved().region;
+    expect(event.area!.width).toBeGreaterThanOrEqual(.01); expect(event.area!.height).toBeGreaterThanOrEqual(.01);
+    expect(event.area!.width).toBeLessThanOrEqual(region.width); expect(event.area!.height).toBeLessThanOrEqual(region.height);
+    expect(event.area!.x+event.area!.width/2).toBeCloseTo(region.x+region.width/2);
+    expect(event.area!.y+event.area!.height/2).toBeCloseTo(region.y+region.height/2);
+  } else {
+    expect(() => f.controller.testDesktop({group:'area'})).toThrow('丸をテスト表示できる範囲が足りません。');
+    expect(f.desktop.reaction).not.toHaveBeenCalled();
+    expect(() => f.controller.testDesktop({group:'point'})).not.toThrow();
+  }
+  expect(f.controller.publicView()).toEqual(before);
+});
+it.each(['width','height'] as const)('accepts the exact 1% private area boundary after intersection rounding (%s)', async dimension => {
+  const f = await fixture();
+  Object.assign(f.inventory.windows[0], {width:128,height:128});
+  await f.select();
+  const region = {x:.1,y:.1,width:.4,height:.4,[dimension]:.01};
+  await f.controller.update({...f.saved(),region}); await f.controller.startDesktop();
+  expect(() => f.controller.testDesktop({group:'area'})).not.toThrow();
+  const event = vi.mocked(f.desktop.reaction).mock.calls.at(-1)![0];
+  expect(event.area![dimension]).toBe(.01);
+  expect(event.area!.x+event.area!.width/2).toBeCloseTo(region.x+region.width/2);
+  expect(event.area!.y+event.area!.height/2).toBeCloseTo(region.y+region.height/2);
+});
 it('shares fixed arrow endpoints and acceptance time with OBS and the clipped PC layer',async()=>{
  const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.setOnline(true);
  const cookie=await f.cookie(),events:Array<import('../src/shared/listener-reactions').ReactionEvent>=[];
@@ -184,7 +376,7 @@ describe('production listener reactions', () => {
     expect(captureCount()).toBe(captures);
     expect(f.controller.view(publication)).toMatchObject({ frame:null, desktop:{ enabled:true, showing:true } });
     f.controller.testDesktop();
-    expect(f.desktop.marker).toHaveBeenCalledWith({ x:.5, y:.5, canvasWidth:32, region:{ x:0, y:0, width:1, height:1 }, intent:'look', at:expect.any(Number) });
+    expect(f.desktop.marker).toHaveBeenCalledWith({ x:.5, y:.5, canvasWidth:32, region:{ x:0, y:0, width:1, height:1 }, intent:'look', at:expect.any(Number), sizeScale:1 });
 
     f.scene();
     await advanceRecovery(f, 1_250);
@@ -299,7 +491,7 @@ describe('production listener reactions', () => {
     const unsubscribe = f.controller.subscribe(listener);
     try {
       f.controller.testDesktop();
-      expect(f.desktop.marker).toHaveBeenCalledExactlyOnceWith({ x:.5, y:.5, canvasWidth:16, region:{ x:.25, y:.25, width:.5, height:.5 }, intent:'look', at:expect.any(Number) });
+      expect(f.desktop.marker).toHaveBeenCalledExactlyOnceWith({ x:.5, y:.5, canvasWidth:16, region:{ x:.25, y:.25, width:.5, height:.5 }, intent:'look', at:expect.any(Number), sizeScale:1 });
       expect(listener).not.toHaveBeenCalled();
     } finally { unsubscribe(); }
   });
@@ -433,18 +625,19 @@ describe('production listener reactions', () => {
     const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();const settings={...f.saved(),insets:{left:1,top:0,right:0,bottom:0}};f.store.save.mockRejectedValueOnce(new Error('disk failure'));
     await expect(f.controller.update(settings)).rejects.toThrow('disk failure');expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(false);await f.controller.update(settings);expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(true);
   });
-  it('reports confirmation separately from a successful settings save when native restart fails',async()=>{
+  it('reports a preparation retry separately from a successful settings save when native restart fails',async()=>{
+    vi.useFakeTimers();
     const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();vi.mocked(f.desktop.prepare).mockRejectedValueOnce(new Error('native failure'));
-    await f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});expect(f.saved().insets.left).toBe(1);expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'confirmation',message:expect.stringContaining('native failure')});await f.controller.startDesktop();expect(f.controller.view({status:'off',url:null,message:''}).desktop.resume).toBeUndefined();
+    await f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});expect(f.saved().insets.left).toBe(1);expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'editing',message:expect.stringContaining('再試行')});await advanceRecovery(f,1000);expect(f.controller.view({status:'off',url:null,message:''}).desktop.resume).toBeUndefined();
   });
-  it('invalidates an unbound image when a pending manual confirmation loses its range', async () => {
+  it('invalidates an unbound image when a pending preparation retry loses its range', async () => {
     const f = await fixture();
     await f.select(); await f.controller.startDesktop(); f.controller.pauseEditing();
     vi.mocked(f.desktop.prepare).mockRejectedValueOnce(new Error('native failure'));
     await f.controller.update({ ...f.saved(), insets:{ left:1,top:0,right:0,bottom:0 } });
     const view = () => f.controller.view({ status:'off', url:null, message:'' });
     expect(view().settings.binding).toBeNull();
-    expect(view().desktop.resume).toBe('confirmation');
+    expect(view().desktop.resume).toBe('editing');
     expect(view().frame).not.toBeNull();
     f.controller.obsChanged('SceneItemTransformChanged', { sceneName:'scene', sceneItemId:7 });
     expect(view().frame).toBeNull();
@@ -578,15 +771,24 @@ describe('production listener reactions', () => {
     expect(f.controller.view({ status:'off',url:null,message:'' }).desktop).toMatchObject({ enabled:false, resume:'confirmation' });
   });
   it.each(['before','after'] as const)('does not resume into a replacement window when the target disappears %s editing starts',async when=>{
-    const f=await fixture();await f.select();await f.controller.startDesktop();if(when==='before')f.inventory.windows=[{...target,id:'2',pid:999}];f.controller.pauseEditing();if(when==='after')f.inventory.windows=[{...target,id:'2',pid:999}];await f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'confirmation'});
+    const f=await fixture();await f.select();await f.controller.startDesktop();if(when==='before')f.inventory.windows=[{...target,id:'2',pid:999}];f.controller.pauseEditing();if(when==='after')f.inventory.windows=[{...target,id:'2',pid:999}];await f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'target'});
   });
-  it.each([true,false])('cancels the edit restart wish when the original target disappears from a fresh inventory (fresh=%s)',async fresh=>{
+  it.each([true,false])('requires a new window selection when the original target disappears from a fresh inventory (fresh=%s)',async fresh=>{
     vi.useFakeTimers();const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();f.inventory.windows=[];if(!fresh)f.inventory.observedAt-=2000;await vi.advanceTimersByTimeAsync(250);
-    f.inventory.windows=[{...target}];f.advance(0);await f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(!fresh);if(fresh)expect(f.controller.view({status:'off',url:null,message:''}).desktop.resume).toBeUndefined();
+    f.inventory.windows=[{...target}];f.advance(0);await f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(!fresh);if(fresh)expect(f.controller.view({status:'off',url:null,message:''}).desktop.resume).toBe('target');
   });
-  it('changes an expired edit image into confirmation without reviving automatically when capture returns',async()=>{
-    vi.useFakeTimers();const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();const generation=f.frames.generation,pauseCapture=vi.spyOn(f.frames,'tick').mockResolvedValue(undefined);f.advance(12001);await vi.advanceTimersByTimeAsync(250);
-    expect(f.frames.generation).toBe(generation);expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'confirmation',message:expect.stringContaining('期限')});pauseCapture.mockRestore();await f.frames.tick();await f.controller.cancelEditing(f.controller.view({status:'off',url:null,message:''}).desktop.editToken);expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(false);await f.controller.startDesktop();expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(true);
+  it('waits for a settled edit after image expiry and verifies a fresh image before resuming', async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    await f.select(); await f.controller.startDesktop(); f.controller.pauseEditing();
+    const state = () => f.controller.view({status:'off',url:null,message:''}).desktop;
+    const pauseCapture = vi.spyOn(f.frames,'tick').mockResolvedValue(undefined);
+    f.advance(12001); await vi.advanceTimersByTimeAsync(250);
+    expect(state()).toMatchObject({enabled:false, resume:'editing'});
+    pauseCapture.mockRestore(); await f.frames.tick();
+    expect(state().enabled).toBe(false);
+    await f.controller.cancelEditing(state().editToken);
+    expect(state().enabled).toBe(true);
   });
   it('keeps a manual stop authoritative while the edited native restart is preparing',async()=>{
     const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();let finish!:()=>void;vi.mocked(f.desktop.prepare).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));f.controller.stopDesktop();finish();await saving;expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false});expect(f.controller.view({status:'off',url:null,message:''}).desktop.resume).toBeUndefined();
@@ -594,16 +796,29 @@ describe('production listener reactions', () => {
   it.each([false,true])('resumes detection only if the desktop was previously running (%s)',async running=>{
     const f=await fixture();await f.select();if(running)await f.controller.startDesktop();await f.controller.detect('1');expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(running);
   });
-  it('requires confirmation if the target changes while native edit restart is preparing',async()=>{
-    const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();let finish!:()=>void;vi.mocked(f.desktop.prepare).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));f.inventory.windows=[{...target,id:'2',pid:999}];finish();await saving;expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'confirmation'});
+  it('requires window reselection if the target changes while native edit restart is preparing',async()=>{
+    const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();let finish!:()=>void;vi.mocked(f.desktop.prepare).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));f.inventory.windows=[{...target,id:'2',pid:999}];finish();await saving;expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'target'});
   });
   it('times out edited native preparation and never revives its late completion',async()=>{
-    vi.useFakeTimers();const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();let finish!:()=>void;vi.mocked(f.desktop.prepare).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));await vi.advanceTimersByTimeAsync(16000);await saving;expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'confirmation',message:expect.stringContaining('時間切れ')});finish();await vi.advanceTimersByTimeAsync(0);expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(false);
+    vi.useFakeTimers();const f=await fixture();await f.select();await f.controller.startDesktop();f.controller.pauseEditing();let finish!:()=>void;vi.mocked(f.desktop.prepare).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.controller.update({...f.saved(),insets:{left:1,top:0,right:0,bottom:0}});await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));await vi.advanceTimersByTimeAsync(16000);await saving;expect(f.controller.view({status:'off',url:null,message:''}).desktop).toMatchObject({enabled:false,resume:'editing',message:expect.stringContaining('時間切れ')});finish();await vi.advanceTimersByTimeAsync(0);expect(f.controller.view({status:'off',url:null,message:''}).desktop.enabled).toBe(false);
   });
-  it.each([false,true])('invalidates a manual monitor when its parent group moves (stopped=%s)',async stopped=>{
-    const f=await fixture();f.inventory.windows=[{...target,id:'display:one',pid:0,title:'one',processName:'@display',className:'@display',width:32,height:18}];const normal=f.read.request;
-    f.read.request=async(type,data)=>type==='GetInputSettings'?{inputSettings:{monitor_id:'one'}}:type==='GetSceneItemList'?{sceneItems:[{sourceName:'group',sourceUuid:'group-id',sceneItemId:1,isGroup:true,sceneItemEnabled:true,sceneItemTransform:transform}]}:type==='GetGroupSceneItemList'?{sceneItems:[{sourceName:'screen',sourceUuid:'screen-id',sceneItemId:7,inputKind:'monitor_capture',sceneItemEnabled:true,sceneItemTransform:transform}]}:normal(type,data);
-    await f.controller.update({...defaultReactionSettings(),target:{title:'one',processName:'@display',className:'@display'}});await f.controller.startDesktop();if(stopped)f.controller.stopDesktop();f.controller.obsChanged('SceneItemTransformChanged',{sceneName:'scene',sceneItemId:1});const state=f.controller.view({status:'off',url:null,message:''});expect(state.settings.binding?.context).toBe('invalid');expect(state.desktop.enabled).toBe(false);
+  it.each([false,true])('invalidates a manual monitor when its parent group moves (stopped=%s)', async stopped => {
+    const f = await fixture();
+    f.inventory.windows = [{ ...target,id:'display:one',pid:0,title:'one',processName:'@display',className:'@display',width:32,height:18 }];
+    const normal = f.read.request;
+    let positionX = 0;
+    f.read.request = async (type,data) => type === 'GetInputSettings' ? {inputSettings:{monitor_id:'one'}}
+      : type === 'GetSceneItemList' ? {sceneItems:[{sourceName:'group',sourceUuid:'group-id',sceneItemId:1,isGroup:true,sceneItemEnabled:true,sceneItemTransform:{...transform,positionX}}]}
+      : type === 'GetGroupSceneItemList' ? {sceneItems:[{sourceName:'screen',sourceUuid:'screen-id',sceneItemId:7,inputKind:'monitor_capture',sceneItemEnabled:true,sceneItemTransform:transform}]}
+      : normal(type,data);
+    await f.controller.update({...defaultReactionSettings(),target:{title:'one',processName:'@display',className:'@display'}});
+    await f.controller.startDesktop();
+    if (stopped) f.controller.stopDesktop();
+    positionX = 4;
+    f.controller.obsChanged('SceneItemTransformChanged',{sceneName:'scene',sceneItemId:1});
+    const state = () => f.controller.view({status:'off',url:null,message:''});
+    await vi.waitFor(() => expect(state().settings.binding?.context).toBe('invalid'));
+    expect(state().desktop.enabled).toBe(false);
   });
   it('maps a manually selected legacy cropped monitor through the original source, not the visible red rectangle',async()=>{
     const f=await fixture();f.inventory.windows=[{...target,id:'display:one',pid:0,title:'one',processName:'@display',className:'@display',width:32,height:18}];const normal=f.read.request;
@@ -808,7 +1023,7 @@ describe('production listener reactions', () => {
     const f=await fixture(),normal=vi.mocked(f.read.request).getMockImplementation()!;vi.mocked(f.read.request).mockImplementation(async(type,data)=>{const r=await normal(type,data);if(type==='GetSceneItemList')for(const item of r.sceneItems as Record<string,unknown>[])item.sceneItemTransform={...transform,cropLeft:8};return r;});
     await f.controller.detect('1');await f.controller.startDesktop();f.controller.setOnline(true);
     expect(f.saved().region).toEqual({x:0,y:0,width:.75,height:1});expect(f.desktop.render).toHaveBeenLastCalledWith({x:260,y:200,width:640,height:360});
-    await f.controller.react({kind:'point',frameId:f.frames.metadata()!.id,x:.125,y:.5});expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.375,y:.5,canvasWidth:32,region:{x:-.25,y:0,width:1,height:1}, intent:'look', at:expect.any(Number)});
+    await f.controller.react({kind:'point',frameId:f.frames.metadata()!.id,x:.125,y:.5});expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.375,y:.5,canvasWidth:32,region:{x:-.25,y:0,width:1,height:1}, intent:'look', at:expect.any(Number), sizeScale:1});
     await f.controller.react({kind:'heart'});await f.controller.react({kind:'clap'});expect(f.desktop.reaction).toHaveBeenCalledTimes(2);
   });
   it('rechecks all candidate classes after native preparation',async()=>{
@@ -1341,13 +1556,13 @@ describe('production listener reactions', () => {
     for(let i=0;i<2;i++){
       await f.controller.startDesktop();
       expect(f.desktop.render).toHaveBeenLastCalledWith({x:-1020,y:200,width:1280,height:720});
-      await point();expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.125,y:.5,canvasWidth:16,region:{x:.875,y:0,width:.5,height:.5}, intent:'look', at:expect.any(Number)});
+      await point();expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.125,y:.5,canvasWidth:16,region:{x:.875,y:0,width:.5,height:.5}, intent:'look', at:expect.any(Number), sizeScale:1});
       await f.controller.react({kind:'heart'});await f.controller.react({kind:'clap'});f.controller.stopDesktop();
     }
     expect(f.desktop.reaction).toHaveBeenCalledTimes(4);
     await f.controller.update({...f.saved(),region:{x:0,y:0,width:1,height:1}});
     await f.controller.startDesktop();await point();
-    expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.9375,y:.25,canvasWidth:32,region:{x:0,y:0,width:1,height:1}, intent:'look', at:expect.any(Number)});
+    expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.9375,y:.25,canvasWidth:32,region:{x:0,y:0,width:1,height:1}, intent:'look', at:expect.any(Number), sizeScale:1});
   });
   it('recalculates an overflowing transform and resumes without changing OBS placement',async()=>{
     const f=await fixture(),normal=vi.mocked(f.read.request).getMockImplementation()!;
@@ -1360,7 +1575,7 @@ describe('production listener reactions', () => {
     expect(f.saved().region).toEqual({x:0,y:0,width:.25,height:.25});
     expect(f.desktop.render).toHaveBeenLastCalledWith({x:420,y:380,width:1280,height:720});
     await f.controller.react({kind:'point',frameId:f.frames.metadata()!.id,x:.125,y:.125});
-    expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.75,y:.75,canvasWidth:16,region:{x:-.25,y:-.25,width:.5,height:.5}, intent:'look', at:expect.any(Number)});
+    expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.75,y:.75,canvasWidth:16,region:{x:-.25,y:-.25,width:.5,height:.5}, intent:'look', at:expect.any(Number), sizeScale:1});
     expect(vi.mocked(f.read.request).mock.calls.every(([type])=>type.startsWith('Get'))).toBe(true);
   });
   it('rolls back a delayed automatic selection save after manual stop',async()=>{
@@ -1431,7 +1646,7 @@ describe('production listener reactions', () => {
   it('keeps existing point positions when extending the desktop to the full OBS canvas',async()=>{
     const f=await fixture();await f.controller.update({...f.saved(),target:{title:target.title,processName:target.processName,className:target.className},region:{x:.25,y:.25,width:.5,height:.5}});f.controller.setOnline(true);await f.controller.startDesktop();
     expect(f.desktop.render).toHaveBeenLastCalledWith({x:-220,y:20,width:1280,height:720});
-    await f.controller.react({kind:'point',frameId:f.frames.metadata()!.id,x:.5,y:.5});expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.5,y:.5,canvasWidth:16,region:{x:.25,y:.25,width:.5,height:.5}, intent:'look', at:expect.any(Number)});
+    await f.controller.react({kind:'point',frameId:f.frames.metadata()!.id,x:.5,y:.5});expect(f.desktop.marker).toHaveBeenLastCalledWith({x:.5,y:.5,canvasWidth:16,region:{x:.25,y:.25,width:.5,height:.5}, intent:'look', at:expect.any(Number), sizeScale:1});
     await f.controller.react({kind:'point',frameId:f.frames.metadata()!.id,x:.1,y:.1});expect(f.desktop.marker).toHaveBeenCalledTimes(1);
   });
   it('waits for the initial OBS connection after startup publication, then validates fresh inputs once',async()=>{
@@ -1603,6 +1818,30 @@ describe('production listener reactions', () => {
     const completeStartupChange=vi.fn(()=>{expect(f.saved().binding?.context).toBe('invalid');return undefined;});Object.assign(f.store,{beginStartupChange:async()=>undefined,completeStartupChange});
     f.store.save.mockImplementationOnce(()=>new Promise<void>(resolve=>{finish=resolve;}));const saving=f.controller.configureStartupPublication(true);await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));f.controller.obsChanged('SceneItemTransformChanged',{sceneName:'scene',sceneItemId:7});finish();await saving;
     expect(completeStartupChange).toHaveBeenCalledTimes(1);expect(completeStartupChange.mock.results[0].value).toBeUndefined();expect(f.saved().publishOnStartup).toBe(true);expect(f.controller.view({status:'off',url:null,message:''}).settings.binding?.context).toBe('invalid');
+  });
+  it('authorizes window reselection against the current instance, edit and candidate', async () => {
+    const f=await fixture();await f.select();const app=express(),access=new LocalAccess(13579,'management-token');app.use(access.requireHost,express.json());
+    const publication={view:()=>({status:f.controller.publicView().accepting?'online' as const:'off' as const,url:null,message:''}),start:vi.fn(async(callback?:()=>void)=>{f.controller.setOnline(true);callback?.();}),stop:async()=>{f.controller.setOnline(false);}};
+    registerReactionManagementRoutes(app,{controller:f.controller,publication},access.requireManagementRead,access.requireOperation);
+    const post=(action:string)=>request(app).post(`/api/management/reactions/${action}`).set('Host','127.0.0.1:13579').set('Origin','http://127.0.0.1:13579').set('X-CasMate-Token','management-token');
+    const retryRoute = '/api/management/reactions/retry-preparation';
+    expect((await request(app).post(retryRoute).set('Host','127.0.0.1:13579')).status).toBe(403);
+    expect((await post('retry-preparation').send({})).status).toBe(400);
+    expect((await post('retry-preparation').send({operationToken:'retired'})).status).toBe(409);
+    const selectRoute = '/api/management/reactions/reselect-target';
+    expect((await request(app).post(selectRoute).set('Host','127.0.0.1:13579')).status).toBe(403);
+    expect((await post('reselect-target').send({key:'bad',operationToken:'old'})).status).toBe(400);
+    expect((await post('reselect-target').send({key:'bad',generation:0,operationToken:'old'})).status).toBe(409);
+    await f.controller.startDesktop(); f.controller.pauseEditing();
+    const twin = {...target,id:'replacement',pid:345};
+    f.inventory.windows = [twin];
+    await f.controller.cancelEditing(f.controller.view(publication.view()).desktop.editToken);
+    const pick = f.controller.view(publication.view());
+    const body = {key:reactionWindowChoiceKey(twin),generation:pick.generation,operationToken:pick.desktop.operationToken};
+    expect((await post('reselect-target').set('X-CasMate-Reaction-Instance','old').send(body)).status).toBe(409);
+    const chosen = await post('reselect-target').set('X-CasMate-Reaction-Instance',pick.instance).send(body);
+    expect(chosen.status).toBe(200);
+    expect(chosen.body).toMatchObject({selectedId:twin.id,desktop:{enabled:true}});
   });
   it('uses authenticated management operations for opt-in and delivers its callback after publication', async () => {
     const f=await fixture();await f.select();const app=express(),access=new LocalAccess(13579,'management-token');app.use(access.requireHost,express.json());

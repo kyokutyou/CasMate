@@ -5,6 +5,7 @@ import { defaultCommentOverlayAppearance } from './comment-overlay-theme';
 
 export interface ObsCommentDesign { style: CommentDesign; variant: 'paper' | 'card'; paperColors: boolean; textOpacity: number }
 export interface ObsSpeechDesign { style: SpeechDesign; textOpacity: number }
+export type ApplicationDesign = ObsCommentDesign | ObsSpeechDesign | import('./obs-clock').ClockDesign;
 export type ObsDesigns = { comments: ObsCommentDesign; speech: ObsSpeechDesign };
 export const defaultSpeechOverlayAppearance = { fontFamily: 'Yu Gothic UI', fontSizePx: 32, textColor: '#ffffffff', backgroundColor: '#00000099', paddingPx: 8, borderRadiusPx: 8 };
 

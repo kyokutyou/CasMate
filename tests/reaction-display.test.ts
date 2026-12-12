@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { detectReactionRange } from '../src/main/reactions/reaction-range';
+import { detectReactionRange, listReactionCaptureChoices } from '../src/main/reactions/reaction-range';
+import { assessReactionViewport, outsideCaptureEdges } from '../src/shared/reaction-viewport';
 import { reactionCanvasViewport } from '../src/main/reactions/reaction-geometry';
 import type { ObsVisualReader } from '../src/main/obs/obs-visual';
 import type { StoredReactionFrame } from '../src/main/reactions/reaction-frames';
@@ -17,7 +18,7 @@ function fixture(id:unknown='device-1',overrides:Record<string,unknown>={},targe
   if(type==='GetInputSettings')return{inputSettings:{monitor_id:typeof id==='function'?id(++calls):id}};
   if(type==='GetSourceFilterList')return{filters:[]};throw Error(type);
  }};
- return (manual=false)=>detectReactionRange(read,manual?display:null,targets,frame,new AbortController().signal,undefined,manual);
+ return Object.assign((manual=false)=>detectReactionRange(read,manual?display:null,targets,frame,new AbortController().signal,undefined,manual),{read});
 }
 it('maps four-sided cropping back to a physical monitor with a negative desktop origin',async()=>{
  const r=await fixture()();expect(r.target).toEqual(display);expect(r.region).toEqual({x:.1,y:.05,width:.8,height:.45});expect(r.captureRegion).toEqual({x:0,y:0,width:.96,height:.54});
@@ -39,4 +40,31 @@ it('cancels when OBS changes the target during the second scan',async()=>{await 
 it('uses a unique legacy source only after explicit monitor selection, preserving its crop mapping',async()=>{
  const run=fixture(0);await expect(run()).rejects.toThrow('モニター');await expect(run(true)).resolves.toMatchObject({target:display,captureRegion:{x:0,y:0,width:.96,height:.54}});
  await expect(fixture(0,{},[display],2)(true)).rejects.toThrow('複数');await expect(fixture('missing')(true)).rejects.toThrow('モニター');
+});
+
+it('shows a unique legacy monitor guide only for an explicitly selected matching display',async()=>{
+  const choices = (read:ObsVisualReader,monitor?:ReactionWindow) =>
+    listReactionCaptureChoices(read,frame,[display],null,new AbortController().signal,undefined,monitor);
+  const legacy = fixture(0).read;
+  expect((await choices(legacy)).manualMonitorGuide).toBeUndefined();
+  expect(await choices(legacy,display)).toMatchObject({options:[],manualMonitorGuide:{targetId:display.id,
+    region:{x:.1,y:.05,width:.8,height:.45},captureRegion:{x:0,y:0,width:.96,height:.54}}});
+  expect((await choices(fixture(0,{},[display],2).read,display)).manualMonitorGuide).toBeUndefined();
+  expect((await choices(fixture(0,{sourceWidth:800}).read,display)).manualMonitorGuide).toBeUndefined();
+  const read = fixture().read, request = read.request;
+  read.request = (type,data) => type === 'GetSourceFilterList' ? Promise.reject(new Error('unavailable')) : request(type,data);
+  const result = await choices(read,display);
+  expect(result.options).toHaveLength(1);
+  expect(result.options[0].captureRegion).toBeUndefined();
+});
+it('uses inclusive native drawing limits and the same sub-pixel tolerance for capture edges',()=>{
+  const region = {x:0,y:0,width:1,height:1}, insets = {left:0,top:0,right:0,bottom:0};
+  const fit = (width:number,height:number) => assessReactionViewport({...display,width,height},insets,width,height,region);
+  expect(fit(8,8).kind).toBe('ready');
+  expect(fit(7,8)).toMatchObject({kind:'insets',narrow:true,short:false});
+  expect(fit(16384,2048).kind).toBe('ready');
+  expect(fit(16384,2049)).toMatchObject({kind:'limit',wide:false,tall:false,area:true});
+  expect(fit(16385,8)).toMatchObject({kind:'limit',wide:true,tall:false,area:false});
+  expect(outsideCaptureEdges(region,{...region,x:-1e-7,y:1e-7})).toEqual([]);
+  expect(outsideCaptureEdges(region,{...region,x:-1e-4,y:1e-4})).toEqual(['left','bottom']);
 });

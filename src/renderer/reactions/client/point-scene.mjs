@@ -23,7 +23,7 @@ export function pointSceneLayout(width, height, x, y) {
   const by=clamp(y<110 ? y+43 : y-71,42,Math.max(42,height-bh-38));
   return {x,y,bx,by,bw,bh};
 }
-export function createPointScene(marker, container, canvasWidth, intent, initialAge, stationary) {
+export function createPointScene(marker, container, canvasWidth, intent, initialAge, stationary, sizeScale = 1) {
   const svg=document.createElementNS(NS,'svg');svg.classList.add('point-art');svg.setAttribute('aria-hidden','true');
   const make = (name, cls) => { const node=document.createElementNS(NS,name);node.classList.add(cls);svg.append(node);return node; };
   const wave=make('circle','point-wave'),ring=make('circle','point-ring'),pointer=make('path','point-pointer'),sparks=make('path','point-sparks');
@@ -59,7 +59,7 @@ export function createPointScene(marker, container, canvasWidth, intent, initial
     marker.dataset.elapsed=String(age);
   };
   const resize = () => {
-    const rect=container.getBoundingClientRect();unit=rect.width>0 ? rect.width/canvasWidth*1920/736 : 1;
+    const rect=container.getBoundingClientRect();unit=(rect.width>0 ? rect.width/canvasWidth*1920/736 : 1)*sizeScale;
     const width=rect.width/unit || 736,height=rect.height/unit || 414;
     layout=pointSceneLayout(width,height,x*width,y*height);
     attrs(svg,{viewBox:`0 0 ${width} ${height}`});

@@ -2,10 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AppSnapshot } from '../src/shared/types';
-import type { Target } from '../src/shared/obs-style';
+import type { ObsDesignTarget } from '../src/shared/obs-design-bridge';
+import { clockPresets, validateClockDesign } from '../src/shared/obs-clock';
+import { defaultObsClockSettings } from '../src/shared/obs-clock-settings';
 import { obsPresets } from '../src/shared/obs-style';
 import { createObsDesignPreset, validateObsDesign } from '../src/shared/obs-design';
-import { addSavedObsDesign, emptySavedObsDesigns, removeSavedObsDesign } from '../src/shared/saved-obs-designs';
+import { addSavedObsDesign, appendSavedDesign, emptySavedObsDesigns, removeSavedDesign, removeSavedObsDesign } from '../src/shared/saved-obs-designs';
 import { obsRegistrationContext, obsRegistrationSnapshot } from './fixtures/obs-registration-state';
 
 // Rendering preset thumbnails in jsdom can exceed five seconds during parallel
@@ -17,8 +19,9 @@ vi.mock('../src/renderer/api', () => ({ useApplicationState: () => ({ snapshot: 
 vi.mock('../src/renderer/windows-fonts', () => ({ loadWindowsFonts: mock.fonts }));
 vi.mock('../src/renderer/obs-style-editor/Preview', () => ({ Preview: () => <section aria-label="OBS表示プレビュー"/> }));
 import { ObsDesignPage } from '../src/renderer/pages/ObsDesignPage';
+import { ClockPreview } from '../src/renderer/obs-style-editor/ClockPreview';
 
-let closeRequest: () => void; let targetRequest: (target: Target) => void;
+let closeRequest: () => void; let targetRequest: (target: ObsDesignTarget) => void;
 const closeReady = vi.fn();
 const panel = () => within(document.querySelector<HTMLElement>('.design-editing-fields > [role=tabpanel]:not([hidden])')!);
 const chooseTab = (name: string) => fireEvent.click(within(panel().getByRole('tablist')).getByRole('tab', { name: new RegExp(`^${name}`) }));
@@ -28,6 +31,13 @@ function syncMutation(...args: unknown[]) {
   if (typeof path !== 'string' || !mock.snapshot) throw new Error('不正なテスト要求');
   if (path === '/api/comments/test') return Promise.resolve({});
   const settings = mock.snapshot.settings;
+  if (path.startsWith('/api/obs-design/clock')) {
+    const clock = settings.application.obsClock ?? defaultObsClockSettings();
+    settings.application.obsClock = path.includes('/saved') ? { ...clock, saved: method === 'POST'
+      ? appendSavedDesign(clock.saved, body, validateClockDesign) : removeSavedDesign(clock.saved, path.split('/').at(-1)) }
+      : { ...clock, design: validateClockDesign(body) };
+    return Promise.resolve({});
+  }
   const target = path.includes('/comments') ? 'comments' : 'speech';
   if (path.includes('/saved')) {
     const library = settings.application.obsSavedDesigns ?? emptySavedObsDesigns();
@@ -44,6 +54,71 @@ beforeEach(() => {
   window.casmateObsDesign = { closeReady, onTarget: listener => { targetRequest = listener; return () => undefined; }, onCloseRequest: listener => { closeRequest = listener; return () => undefined; } };
 });
 afterEach(() => { cleanup(); delete window.casmateObsDesign; vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it('時計の実寸が見本の最小寸法を超えると余白込みに広げ、狭い編集画面に縮小する', async () => {
+  const observed = new Map<Element, () => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private resize: () => void) {}
+    observe(element: Element) { observed.set(element, this.resize); }
+    disconnect() {}
+  });
+  const { options, design } = defaultObsClockSettings();
+  const view = render(<ClockPreview options={options} design={design} active={false}/>);
+  const stage = view.container.querySelector<HTMLElement>('.editor-preview-stage')!;
+  const clock = stage.shadowRoot!.querySelector('time')!;
+  expect(observed.has(clock)).toBe(true);
+  Object.defineProperties(stage, { clientWidth: { value: 320 }, clientHeight: { value: 240 } });
+  let width = 752, height = 400;
+  Object.defineProperties(clock, { offsetWidth: { get: () => width }, offsetHeight: { get: () => height } });
+  act(() => observed.get(clock)!());
+  expect(view.getByText('800 × 448 px · 表示倍率 40.0%')).toBeVisible();
+  width = 100; height = 80;
+  act(() => observed.get(clock)!());
+  expect(view.getByText('640 × 240 px · 表示倍率 50.0%')).toBeVisible();
+});
+
+it('日時の9プリセット・控え・取り消しを表示書式から独立して扱い、別対象でも未保存入力を保護する', async () => {
+  const clock = defaultObsClockSettings();
+  clock.options.mode = 'time';
+  clock.options.showSeconds = true;
+  mock.snapshot!.settings.application.obsClock = clock;
+  mock.mutate.mockImplementation(syncMutation);
+  render(<ObsDesignPage/>); await flush();
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'コメント' }), { key: 'ArrowLeft' });
+  expect(screen.getByRole('tab', { name: '日時' })).toHaveFocus();
+  expect(panel().queryByRole('button', { name: 'OBS表示テスト' })).toBeNull();
+  chooseTab('プリセット');
+  expect(within(panel().getByRole('group', { name: 'デザインのプリセット' })).getAllByRole('button')).toHaveLength(9);
+  const animated = clockPresets.find(preset => preset.id === 'tide')!;
+  fireEvent.click(panel().getByRole('button', { name: animated.label }));
+  await flush(499); expect(mock.mutate).not.toHaveBeenCalled();
+  await flush(1);
+  expect(mock.mutate).toHaveBeenLastCalledWith('/api/obs-design/clock', 'PUT', animated.design);
+  chooseTab('調整');
+  expect(panel().queryByLabelText('時刻の文字色')).toBeNull();
+  fireEvent.change(panel().getByLabelText('時計全体の表示倍率'), { target: { value: '150' } });
+  fireEvent.change(panel().getByLabelText('外周の余白'), { target: { value: '32' } });
+  await flush(500);
+  const adjusted = { ...animated.design, style: { ...animated.design.style, fontSize: 84, edge: 32 } };
+  expect(mock.snapshot!.settings.application.obsClock).toMatchObject({ design: adjusted, options: clock.options });
+  chooseTab('プリセット');
+  await act(async () => fireEvent.click(panel().getByRole('button', { name: '今のデザインを控えとして保存' })));
+  fireEvent.click(panel().getByRole('button', { name: 'デジタル' })); await flush(500);
+  chooseTab('保存済み');
+  fireEvent.click(panel().getByRole('button', { name: '保存1に戻す' })); await flush(500);
+  expect(mock.snapshot!.settings.application.obsClock?.design).toEqual(adjusted);
+  fireEvent.click(panel().getByRole('button', { name: '取り消し' })); await flush(500);
+  expect(mock.snapshot!.settings.application.obsClock).toMatchObject({ options: clock.options, design: clockPresets[2].design });
+  chooseTab('調整');
+  fireEvent.change(panel().getByLabelText('日付の文字サイズ'), { target: { value: '' } });
+  await act(async () => targetRequest('speech'));
+  await act(async () => closeRequest()); expect(closeReady).not.toHaveBeenCalled();
+  await act(async () => targetRequest('clock'));
+  expect(panel().getByLabelText('日付の文字サイズ')).toHaveAttribute('aria-invalid', 'true');
+  chooseTab('プリセット');
+  fireEvent.click(panel().getByRole('button', { name: '手帳風' })); await flush(500);
+  await act(async () => closeRequest()); expect(closeReady).toHaveBeenCalledOnce();
+});
 
 it('見出しの文字サイズの次で本文との間隔を編集し、不正入力を保存しない', async () => {
   render(<ObsDesignPage/>); await flush();
@@ -225,21 +300,23 @@ it('有効な変更を対象別に自動保存し、取り消し・プリセッ�
 });
 it('不正入力と保存待ち・失敗で閉じる操作を止め、再保存後に閉じられる', async () => {
   render(<ObsDesignPage/>); await flush();
-  fireEvent.change(panel().getByLabelText('文字サイズ'), { target: { value: '' } }); await flush(500);
-  expect(panel().getByLabelText('文字サイズ')).toHaveDisplayValue(''); expect(mock.mutate).not.toHaveBeenCalled();
+  const fontSize = panel().getByLabelText('文字サイズ');
+  fireEvent.change(fontSize, { target: { value: '' } }); await flush(500);
+  expect(fontSize).toHaveDisplayValue(''); expect(mock.mutate).not.toHaveBeenCalled();
   await act(async () => closeRequest()); expect(closeReady).not.toHaveBeenCalled();
   mock.mutate.mockRejectedValueOnce(new Error('保存できません'));
-  fireEvent.change(panel().getByLabelText('文字サイズ'), { target: { value: '48' } });
+  fireEvent.change(fontSize, { target: { value: '48' } });
   await act(async () => closeRequest()); expect(closeReady).not.toHaveBeenCalled(); await flush(500);
-  expect(panel().getByText('保存できません')).toBeVisible(); expect(panel().getByLabelText('文字サイズ')).toHaveDisplayValue('48');
+  const status = within(document.querySelector<HTMLElement>('#design-panel-comments .design-save-status')!);
+  expect(status.getByText('保存できません')).toBeVisible(); expect(fontSize).toHaveDisplayValue('48');
   await act(async () => closeRequest()); expect(closeReady).not.toHaveBeenCalled();
-  const retry = panel().getByRole('button', { name: '再保存' }); retry.focus();
+  const retry = status.getByRole('button', { name: '再保存' }); retry.focus();
   await act(async () => fireEvent.click(retry));
   expect(retry).toHaveFocus(); expect(retry).toHaveAttribute('aria-disabled', 'true');
   await act(async () => closeRequest()); expect(closeReady).toHaveBeenCalledOnce();
-  expect(panel().getByLabelText('文字サイズ')).toBeDisabled();
+  expect(fontSize).toBeDisabled();
   await act(async () => targetRequest('comments'));
-  expect(panel().getByLabelText('文字サイズ')).toBeEnabled();
+  expect(fontSize).toBeInTheDocument(); expect(fontSize).toBeEnabled();
   expect(document.querySelector('.design-close-status')).not.toHaveTextContent('未保存');
 });
 it('保存中の連続編集を直列化し、最後の値まで保存する', async () => {

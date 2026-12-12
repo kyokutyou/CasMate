@@ -92,7 +92,7 @@ export interface EditorDocument {
   previews: { comments: CommentPreview; speech: SpeechPreview };
 }
 
-function defaultCommonDesign(): CommonDesign {
+export function defaultCommonDesign(): CommonDesign {
   return {
     fontFamily: 'Yu Gothic UI', fontSize: 32, fontWeight: 600,
     textColor: '#ffffff', backgroundColor: '#101420', backgroundOpacity: 78,
@@ -272,6 +272,10 @@ function commonDesign(data: Record<string, unknown>, path: string, application =
       width: number(outline.width, 0, 8, `${path}.outline.width`),
     },
   };
+}
+
+export function parseApplicationCommonDesign(value: unknown, path: string): CommonDesign {
+  return commonDesign(object(value, commonDesignKeys, path), path, true);
 }
 
 export function parseCommentDesign(value: unknown, application = false, defaultMetaGap = 4): CommentDesign {

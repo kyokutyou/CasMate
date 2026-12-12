@@ -27,10 +27,12 @@ import { registerAiVisual } from './ai-visual-server';
 import { registerAiApiTest } from './ai-api-test-routes';
 import { registerObsSourceRegistrationRoutes } from './obs-source-registration-routes';
 import { registerObsSourceTestRoutes } from './obs-source-test-routes';
-import { obsOverlayDefinitions } from '../../shared/obs-source-registration';
+import { isObsTestOverlay, type ObsTestOverlay } from '../../shared/obs-source-test';
+import { isObsDesignTarget, type ObsDesignTarget } from '../../shared/obs-design-bridge';
+import { sendObsClockEvents } from './obs-clock-events';
 
 export interface WindowActions {
-  showObsDesign?(target: 'comments' | 'speech'): Promise<void>;
+  showObsDesign?(target: ObsDesignTarget): Promise<void>;
   toggleCommentList(): Promise<void>;
   toggleCharacter(): Promise<void>;
   showCharacterSettings(): Promise<void>;
@@ -61,6 +63,7 @@ export interface HttpApplicationOptions extends SmartphoneManagementOptions {
   speechActions?: SpeechActions;
   openSettingsDirectory?(): Promise<void>;
   acceptingRequests?(): boolean;
+  closing?: AbortSignal;
 }
 
 export function createHttpApplication(options: HttpApplicationOptions): Express {
@@ -86,10 +89,14 @@ export function createHttpApplication(options: HttpApplicationOptions): Express 
   });
   registerObsSourceTestRoutes(app, { controller: options.obsTests, state: options.state,
     managementRead: access.requireManagementRead, operation: access.requireOperation });
+  app.get('/api/overlays/clock/events', (request, response) => {
+    if (!access.validOrigin(request.headers.origin)) { response.status(403).json(errorBody('INVALID_ORIGIN', '要求元を確認できません。')); return; }
+    sendObsClockEvents(options.state, response, options.closing);
+  });
   app.get('/api/overlays/obs-test/bootstrap', (request, response) => {
     if (!access.validOrigin(request.headers.origin)) { response.status(403).json(errorBody('INVALID_ORIGIN', '要求元を確認できません。')); return; }
-    const overlay = parseTestOverlay(request.query.overlay);
-    if (!overlay || Object.keys(request.query).length !== 1) { response.status(400).json(errorBody('OBS_TEST_INVALID_REQUEST', '表示を選択してください。')); return; }
+    const overlay = request.query.overlay;
+    if (!isObsTestOverlay(overlay) || Object.keys(request.query).length !== 1) { response.status(400).json(errorBody('OBS_TEST_INVALID_REQUEST', '表示を選択してください。')); return; }
     response.setHeader('Cache-Control', 'no-store');
     response.json(options.obsTests?.display(overlay) ?? { revision: 0, display: null });
   });
@@ -210,7 +217,7 @@ export function createHttpApplication(options: HttpApplicationOptions): Express 
 
   for (const optionsOnly of [false, true]) app.put(`/api/obs-design/:target${optionsOnly ? '/options' : ''}`, asyncHandler(async (request, response) => {
     const target = request.params.target;
-    if (target !== 'comments' && target !== 'speech') throw new ValidationError('編集する表示を選択してください。');
+    if (!isObsDesignTarget(target)) throw new ValidationError('編集する表示を選択してください。');
     await options.state.updateObsDesign(target, request.body, optionsOnly);
     const event = options.state.snapshotEvent();
     response.json({ snapshot: event.payload, revision: event.revision });
@@ -218,14 +225,14 @@ export function createHttpApplication(options: HttpApplicationOptions): Express 
 
   for (const operation of ['add', 'remove'] as const) app[operation === 'add' ? 'post' : 'delete'](`/api/obs-design/:target/saved${operation === 'remove' ? '/:id' : ''}`, asyncHandler(async (request, response) => {
     const target = request.params.target;
-    if (target !== 'comments' && target !== 'speech') throw new ValidationError('編集する表示を選択してください。');
+    if (!isObsDesignTarget(target)) throw new ValidationError('編集する表示を選択してください。');
     await options.state.updateSavedObsDesign(target, operation, operation === 'add' ? request.body : request.params.id);
     const event = options.state.snapshotEvent();
     response.json({ snapshot: event.payload, revision: event.revision });
   }));
 
   app.post('/api/windows/obs-design/show', asyncHandler(async (request, response) => {
-    if (!request.body || Object.keys(request.body).join(',') !== 'target' || !['comments', 'speech'].includes(request.body.target)) throw new ValidationError('編集する表示を選択してください。');
+    if (!request.body || Object.keys(request.body).join(',') !== 'target' || !isObsDesignTarget(request.body.target)) throw new ValidationError('編集する表示を選択してください。');
     if (!options.windowActions?.showObsDesign) throw new HttpError(503, 'WINDOW_UNAVAILABLE', '編集ウィンドウを開けません。');
     await options.windowActions.showObsDesign(request.body.target);
     response.json({});
@@ -428,6 +435,13 @@ export function createHttpApplication(options: HttpApplicationOptions): Express 
     app.get('/', asyncHandler(sendManagementPage));
     app.get('/character/simple/settings', asyncHandler(sendManagementPage));
     app.get('/obs/design', asyncHandler(sendManagementPage));
+    app.get('/overlay/clock', asyncHandler(async (_request, response) => {
+      const index = await readFile(join(options.staticDirectory!, 'index.html'), 'utf8');
+      // Paint a transparent canvas even before the shared stylesheet and React arrive.
+      response.type('html').send(index
+        .replace('name="color-scheme" content="dark"', 'name="color-scheme" content="light"')
+        .replace('</head>', '<style>html:root, html body { color-scheme: only light; background: transparent; } html body { overflow: hidden; }</style></head>'));
+    }));
     app.use(express.static(options.staticDirectory));
     for (const path of [
       '/comments',
@@ -473,6 +487,7 @@ export class LocalServer {
   readonly operationToken: string;
   private server: Server | null = null;
   private sockets: WebSocketServer | null = null;
+  private closing: AbortController | null = null;
   private unsubscribe: (() => void) | null = null;
   private readonly connections = new WeakMap<Server, {
     sockets: Set<Socket>; requests: Map<Socket, Set<IncomingMessage>>; stopping: boolean; deadlineReached: boolean;
@@ -486,7 +501,8 @@ export class LocalServer {
     if (this.server) return;
     let readOnlyRevision = 0;
     const connections = { sockets: new Set<Socket>(), requests: new Map<Socket, Set<IncomingMessage>>(), stopping: false, deadlineReached: false };
-    const app = createHttpApplication({ ...this.options, operationToken: this.operationToken, readOnlyRevision: () => readOnlyRevision,
+    this.closing = new AbortController();
+    const app = createHttpApplication({ ...this.options, operationToken: this.operationToken, closing: this.closing.signal, readOnlyRevision: () => readOnlyRevision,
       acceptingRequests: () => !connections.stopping });
     const server = createServer(app);
     this.connections.set(server, connections);
@@ -512,7 +528,7 @@ export class LocalServer {
     const sockets = new WebSocketServer({ noServer: true });
     const managementClients = new WeakSet<WebSocket>();
     const speechRecognitionOverlayClients = new WeakSet<WebSocket>();
-    const testClients = new WeakMap<WebSocket, Exclude<keyof typeof obsOverlayDefinitions, 'poll' | 'reactions'>>();
+    const testClients = new WeakMap<WebSocket, ObsTestOverlay>();
     const access = new LocalAccess(this.options.port, this.operationToken);
     let speechRecognitionOverlayRevision = 0;
     server.on('upgrade', (request, socket, head) => {
@@ -522,7 +538,7 @@ export class LocalServer {
       if (
         (requestUrl.pathname !== '/ws' &&
           requestUrl.pathname !== '/ws/overlay/speech-recognition' && requestUrl.pathname !== '/ws/overlay/obs-test') ||
-        (requestUrl.pathname === '/ws/overlay/obs-test' && (!parseTestOverlay(requestUrl.searchParams.get('overlay')) || [...requestUrl.searchParams.keys()].some(key => key !== 'overlay'))) ||
+        (requestUrl.pathname === '/ws/overlay/obs-test' && (!isObsTestOverlay(requestUrl.searchParams.get('overlay')) || [...requestUrl.searchParams.keys()].some(key => key !== 'overlay'))) ||
         !access.validHost(request.headers.host) ||
         (requestedManagement !== null && !access.managementToken(requestedManagement)) ||
         !access.validOrigin(origin)
@@ -538,7 +554,8 @@ export class LocalServer {
     sockets.on('connection', (socket, request) => {
       const requestUrl = new URL(request.url ?? '', `http://127.0.0.1:${this.options.port}`);
       if (requestUrl.pathname === '/ws/overlay/obs-test') {
-        const overlay = parseTestOverlay(requestUrl.searchParams.get('overlay'))!;
+        const overlay = requestUrl.searchParams.get('overlay');
+        if (!isObsTestOverlay(overlay)) { socket.close(); return; }
         testClients.set(socket, overlay);
         socket.send(JSON.stringify(this.options.obsTests?.display(overlay) ?? { revision: 0, display: null }));
         return;
@@ -639,6 +656,8 @@ export class LocalServer {
 
   async stop(): Promise<void> {
     if (this.server) this.options.state.clearCommentOverlay();
+    this.closing?.abort();
+    this.closing = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     const server = this.server;
@@ -668,11 +687,6 @@ export class LocalServer {
     const accepted = [...(connections.requests.get(socket) ?? [])].some(request => request.complete);
     if (!accepted) socket.destroy();
   }
-}
-
-function parseTestOverlay(value: unknown): Exclude<keyof typeof obsOverlayDefinitions, 'poll' | 'reactions'> | null {
-  if (value === 'poll' || value === 'reactions') return null;
-  return typeof value === 'string' && Object.hasOwn(obsOverlayDefinitions, value) ? value as Exclude<keyof typeof obsOverlayDefinitions, 'poll' | 'reactions'> : null;
 }
 
 function parseSection(value: string | string[] | undefined): SettingsSection {

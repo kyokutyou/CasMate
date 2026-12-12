@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { detectReactionRange, rangeRecoveryChanged } from '../src/main/reactions/reaction-range';
+import { detectReactionRange, rangeRecoveryChanged, projectReactionRange, relativeReactionRange } from '../src/main/reactions/reaction-range';
 import type { ObsVisualReader } from '../src/main/obs/obs-visual';
 import type { StoredReactionFrame } from '../src/main/reactions/reaction-frames';
 import { reactionCaptureRegion, reactionSourceRegion } from '../src/main/reactions/reaction-geometry';
@@ -74,6 +74,11 @@ it('clips descendants against the parent crop without stretching the original so
  const f=fixture({nested:true}),normal=f.read.request;
  f.read.request=async(type,data)=>{const value=await normal(type,data);if(type==='GetSceneItemList')for(const node of value.sceneItems as Record<string,unknown>[])if(node.isGroup)node.sceneItemTransform={...t,positionX:100,positionY:100,scaleX:.5,scaleY:.5,cropLeft:300};return value;};
  const r=await f.run();expect(r.region.x).toBe(.1);expect(r.region.width).toBeCloseTo(.125);expect(r.captureRegion.x).toBeCloseTo(-.025);expect(r.captureRegion.width).toBe(.25);
+ const original=await fixture({nested:true}).run();
+ const region={x:.175,y:.2,width:.15,height:.1};
+ const projected=projectReactionRange({region,layout:original.layout,sourceRegion:relativeReactionRange(region,original.captureRegion)},r)!;
+ expect(projected.full.x).toBeCloseTo(.025);expect(projected.visible?.x).toBe(.1);
+ expect(projected.visible?.width).toBeCloseTo(.075);expect(projected.visible?.height).toBeCloseTo(.1);
 });
 it('ignores disabled unknown filters',async()=>{await expect(fixture({filters:[{filterKind:'external_crop',filterEnabled:false}]}).run()).resolves.toMatchObject({target:window});});
 it('rejects duplicate visible paths to the same input',async()=>{await expect(fixture({extra:[{...leaf,sceneItemId:8}]}).run()).rejects.toThrow('複数');});

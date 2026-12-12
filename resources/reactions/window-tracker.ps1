@@ -42,21 +42,27 @@ public static class CasMateOverlayWindows {
     },IntPtr.Zero);
     return displays;
   }
+  static Dictionary<IntPtr,uint> previousWindows = new Dictionary<IntPtr,uint>();
   public static List<Window> List(int excludedPid) {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
     var windows = new List<Window>();
+    var seen = new Dictionary<IntPtr,uint>();
     EnumWindows((hwnd,arg) => {
       if (windows.Count >= 240 || !IsWindowVisible(hwnd)) return true;
       uint pid; GetWindowThreadProcessId(hwnd,out pid); if (pid == excludedPid) return true;
       int cloaked; if (DwmGetWindowAttribute(hwnd,14,out cloaked,4)==0 && cloaked!=0) return true;
       var text = new StringBuilder(1024); if (GetWindowText(hwnd,text,text.Capacity)==0) return true;
       Rect rect; var point = new Point(); if (!GetClientRect(hwnd,out rect) || !ClientToScreen(hwnd,ref point)) return true;
-      if (rect.Right < 8 || rect.Bottom < 8) return true;
+      bool minimized = IsIconic(hwnd);
+      uint previousPid;
+      if (!minimized && (rect.Right < 8 || rect.Bottom < 8) && (!previousWindows.TryGetValue(hwnd,out previousPid) || previousPid != pid)) return true;
+      seen[hwnd] = pid;
       var classText = new StringBuilder(256); GetClassName(hwnd,classText,classText.Capacity);
       string processName = ""; try { using (var process = System.Diagnostics.Process.GetProcessById((int)pid)) { processName = process.ProcessName + ".exe"; } } catch { }
-      windows.Add(new Window { id=hwnd.ToInt64().ToString(),title=text.ToString(),processName=processName,className=classText.ToString(),pid=pid,x=point.X,y=point.Y,width=rect.Right,height=rect.Bottom,minimized=IsIconic(hwnd) });
+      windows.Add(new Window { id=hwnd.ToInt64().ToString(),title=text.ToString(),processName=processName,className=classText.ToString(),pid=pid,x=point.X,y=point.Y,width=rect.Right,height=rect.Bottom,minimized=minimized });
       return true;
     },IntPtr.Zero);
+    previousWindows = seen;
     return windows;
   }
 }

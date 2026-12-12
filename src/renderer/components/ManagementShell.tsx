@@ -16,7 +16,7 @@ import { useManagementHistory } from '../use-management-history';
 
 const introductions: Partial<Record<ManagementEditor, string>> = {
   listenerReactions: 'リスナーのリアクションを配信画面とPCに表示します。',
-  listenerPoll: 'リスナーが参加する投票を作り、結果を公開します。',
+  listenerPoll: 'リスナーは共有URLから投票できます。',
   application: 'PCアプリの配色・文字サイズ・接続設定を変更します。',
   urls: 'コメントや演出など、使う表示をOBSへ追加します。',
   smartphone: 'コメント・音声・映像を使うスマホの接続を準備します。',
@@ -24,6 +24,7 @@ const introductions: Partial<Record<ManagementEditor, string>> = {
   textEffects: '専用のOBS表示で、コメントに反応する文字や絵文字を出します。',
   commentOverlay: 'OBSに表示するコメントの見え方を調整します。',
   speechRecognitionOverlay: 'OBSに表示する音声認識の見え方を調整します。',
+  obsClock: '配信画面に、このPCの現在の日付・時刻を表示します。',
   nextThread: '次スレッドの作成と、接続先の切替を設定します。',
   commentList: '手元・ブラウザ・スマホのコメント一覧を調整します（OBS表示は別設定）。',
   aiListener: '配信に参加するAIの話し方や参加先を設定します。',

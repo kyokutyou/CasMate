@@ -1,20 +1,6 @@
-import { reactionRecord as record, validReactionRegion, type ReactionRegion, type ReactionWindow, type ReactionInsets } from '../../shared/listener-reactions';
-export function reactionViewport(target: ReactionWindow, insets: ReactionInsets, canvasWidth: number, canvasHeight: number, region: ReactionRegion) {
-  if (!validCaptureRegion(region)) return null;
-  const width = target.width - insets.left - insets.right, height = target.height - insets.top - insets.bottom;
-  const sourceWidth = canvasWidth * region.width, sourceHeight = canvasHeight * region.height;
-  if (width < 8 || height < 8 || sourceWidth <= 0 || sourceHeight <= 0) return null;
-  const scale = Math.min(width / sourceWidth, height / sourceHeight), w = Math.min(width, sourceWidth * scale), h = Math.min(height, sourceHeight * scale);
-  return { x: Math.round(target.x + insets.left + (width - w) / 2), y: Math.round(target.y + insets.top + (height - h) / 2), width: Math.round(w), height: Math.round(h) };
-}
-export function reactionCanvasViewport(target: ReactionWindow, insets: ReactionInsets, canvasWidth: number, canvasHeight: number, region: ReactionRegion) {
-  const game = reactionViewport(target, insets, canvasWidth, canvasHeight, region);
-  if (!game) return null;
-  const width = game.width / region.width, height = game.height / region.height;
-  // A tiny manual region must never allocate an enormous transparent GPU surface.
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 || width > 16384 || height > 16384 || width * height > 33554432) return null;
-  return { x: Math.round(game.x - region.x * width), y: Math.round(game.y - region.y * height), width: Math.round(width), height: Math.round(height) };
-}
+import { reactionRecord as record, validReactionRegion, type ReactionRegion } from '../../shared/listener-reactions';
+import { validCaptureRegion } from '../../shared/reaction-viewport';
+export { reactionViewport, reactionCanvasViewport } from '../../shared/reaction-viewport';
 export function reactionSourceRegion(value: unknown, canvasWidth: number, canvasHeight: number): ReactionRegion | null {
   const geometry = reactionItemGeometry(value);
   if (!geometry || canvasWidth <= 0 || canvasHeight <= 0) return null;
@@ -22,11 +8,6 @@ export function reactionSourceRegion(value: unknown, canvasWidth: number, canvas
   if (!visible) return null;
   const region = { x: visible.x / canvasWidth, y: visible.y / canvasHeight, width: visible.width / canvasWidth, height: visible.height / canvasHeight };
   return validReactionRegion(region) ? region : null;
-}
-// Only internal mappings may extend outside the canvas. Saved/manual regions stay clipped.
-function validCaptureRegion(r: ReactionRegion) {
-  return [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height].every(Number.isFinite)
-    && r.width > 0 && r.height > 0 && r.x < 1 && r.y < 1 && r.x + r.width > 0 && r.y + r.height > 0;
 }
 export function reactionCaptureRegion(value: unknown, canvasWidth: number, canvasHeight: number): ReactionRegion | null {
   const geometry = reactionItemGeometry(value);

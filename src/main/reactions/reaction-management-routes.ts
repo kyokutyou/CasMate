@@ -1,5 +1,6 @@
 import type { Express, RequestHandler } from 'express';
 import { ReactionController, ReactionError } from './reaction-controller';
+import { ReactionRangeError } from './reaction-range';
 import type { ReactionPublication } from './reaction-publication';
 import { asyncHandler, HttpError } from '../server/http-handlers';
 import { reactionRecord } from '../../shared/listener-reactions';
@@ -28,34 +29,68 @@ export function registerReactionManagementRoutes(app: Express, options: Reaction
         case 'share-refresh':
           if (!namedShare) throw new ReactionError(404, '名前付きリンクは利用できません。');
           await namedShare.refresh(); break;
-        case 'settings': await controller.update(req.body); break;
+        case 'settings': {
+          const body: unknown = req.body;
+          if (reactionRecord(body) && 'settings' in body) {
+            if (Object.keys(body).sort().join(',') !== 'generation,operationToken,rangeEdited,settings' || typeof body.generation !== 'number' ||
+                !Number.isSafeInteger(body.generation) || typeof body.operationToken !== 'string' || typeof body.rangeEdited !== 'boolean') throw new ReactionError(400, '編集元の映像を確認してください。');
+            await controller.update(body.settings, { generation:body.generation, operationToken:body.operationToken, rangeEdited:body.rangeEdited });
+          } else await controller.update(body);
+          break;
+        }
         case 'preview-settings': await controller.configureListenerPreview(req.body); break;
+        case 'size-settings': await controller.configureSize(req.body); break;
         case 'detect': {
           const body: unknown = req.body;
           if (!reactionRecord(body) || !Object.hasOwn(body, 'targetId') || Object.keys(body).some(key => key !== 'targetId' && key !== 'operationToken')) throw new ReactionError(400, '対象を選択してください。');
           await controller.runDesktopPreparation(() => controller.detect(body.targetId), body.operationToken);
           break;
         }
+        case 'capture-choice': {
+          const body: unknown = req.body;
+          if (!reactionRecord(body) || typeof body.sceneKey !== 'string' || !(typeof body.key === 'string' || body.key === null) ||
+              !Number.isSafeInteger(body.generation) || typeof body.operationToken !== 'string' ||
+              Object.keys(body).some(key => !['sceneKey', 'key', 'generation', 'operationToken'].includes(key))) throw new ReactionError(400, '基準にするOBSソースを選んでください。');
+          await controller.runDesktopPreparation(() => controller.chooseCapture(body.sceneKey, body.key, body.generation), body.operationToken);
+          break;
+        }
         case 'auto-start':
           if (!reactionRecord(req.body) || Object.keys(req.body).join(',') !== 'enabled') throw new ReactionError(400, '自動開始の設定を確認してください。');
           await controller.configurePublishStart(req.body.enabled); break;
+        case 'reselect-target': {
+          const body: unknown = req.body;
+          if (!reactionRecord(body) || Object.keys(body).sort().join(',') !== 'generation,key,operationToken' ||
+              typeof body.operationToken !== 'string' || typeof body.key !== 'string' || !body.key ||
+              typeof body.generation !== 'number' || !Number.isSafeInteger(body.generation)) throw new ReactionError(400, '表示先のウィンドウを選び直してください。');
+          const {key,generation} = body;
+          await controller.runDesktopPreparation(() => controller.reselectEditTarget(key,generation),body.operationToken);
+          break;
+        }
         case 'startup-publication':
           if (!reactionRecord(req.body) || Object.keys(req.body).join(',') !== 'enabled') throw new ReactionError(400, '起動時公開の設定を確認してください。');
           await controller.configureStartupPublication(req.body.enabled); break;
         case 'publish': await controller.requestPublication(publication); break;
         case 'unpublish': controller.cancelPreviewLookup(); await publication.stop(); break;
+        case 'retry-preparation': {
+          if (!reactionRecord(req.body) || Object.keys(req.body).join(',') !== 'operationToken' || typeof req.body.operationToken !== 'string') throw new ReactionError(400,'再試行するPC表示を確認してください。');
+          const {operationToken} = req.body;
+          await controller.runDesktopPreparation(() => controller.retryPreparation(operationToken),operationToken); break;
+        }
         case 'start': await controller.runDesktopPreparation(() => controller.startDesktop(), reactionRecord(req.body) ? req.body.operationToken : undefined); break;
         case 'stop': controller.stopDesktop(); break;
         case 'edit': controller.pauseEditing(); break;
         case 'edit-cancel':
           if (!reactionRecord(req.body) || Object.keys(req.body).join(',') !== 'editToken' || typeof req.body.editToken !== 'string') throw new ReactionError(400, '取り消す編集を確認してください。');
           await controller.cancelEditing(req.body.editToken); break;
-        case 'test': controller.testDesktop(); break;
+        case 'test': controller.testDesktop(req.body); break;
         default: throw new ReactionError(404, '操作が見つかりません。');
       }
       if (publication.view().status === 'error' && ['publish','unpublish'].includes(String(req.params.action))) throw new ReactionError(503, publication.view().message);
       res.json(view());
-    } catch (error) { throw new HttpError(error instanceof ReactionError ? error.status : 503, 'REACTION_OPERATION_FAILED', error instanceof ReactionError ? error.message : 'リアクションの操作に失敗しました。再試行してください。'); }
+    } catch (error) {
+      if (error instanceof ReactionRangeError) throw new HttpError(409, 'REACTION_OPERATION_FAILED', error.message);
+      throw new HttpError(error instanceof ReactionError ? error.status : 503, 'REACTION_OPERATION_FAILED', error instanceof ReactionError ? error.message : 'リアクションの操作に失敗しました。再試行してください。');
+    }
   }));
   app.get('/api/overlays/reactions/events', (req, res) => {
     if (!controller.isAvailable()) { res.sendStatus(503); return; }

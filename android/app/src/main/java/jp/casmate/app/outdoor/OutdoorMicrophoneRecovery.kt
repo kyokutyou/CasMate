@@ -24,7 +24,7 @@ internal fun OutdoorMicrophoneRecovery(state: OutdoorState, error: String?, onRe
         if (error != null || state.inputNeedsAttention) regionSeen = true
     }
     LaunchedEffect(state.active, state.inputLost, state.inputPreparing, state.status, state.error) {
-        if (!state.active) { recovered = false }
+        if (!state.active) { lossSeen = false; recovered = false }
         else if (state.inputNeedsAttention) { lossSeen = true; recovered = false }
         else if (lossSeen && !state.inputLost && !state.inputPreparing) recovered = true
     }

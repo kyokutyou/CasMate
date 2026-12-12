@@ -1,5 +1,5 @@
 import type { WindowBounds } from '../shared/types';
-import type { Target } from '../shared/obs-style';
+import type { ObsDesignTarget as Target } from '../shared/obs-design-bridge';
 
 export interface ObsDesignWindow {
   show(): void; hide(): void; focus(): void; restore(): void; destroy(): void;

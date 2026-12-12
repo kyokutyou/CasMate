@@ -3,8 +3,8 @@ import { validateObsDesign } from './obs-design';
 import type { Target } from './obs-style';
 
 export const savedObsDesignLimit = 100;
-export interface SavedObsDesign<T extends Target = Target> { id: string; number: number; design: ObsDesigns[T] }
-export interface SavedObsDesignCollection<T extends Target = Target> { nextNumber: number; items: SavedObsDesign<T>[] }
+export interface SavedDesignCollection<D> { nextNumber: number; items: Array<{ id: string; number: number; design: D }> }
+export type SavedObsDesignCollection<T extends Target = Target> = SavedDesignCollection<ObsDesigns[T]>;
 export type SavedObsDesigns = { [T in Target]: SavedObsDesignCollection<T> };
 export function emptySavedObsDesigns(): SavedObsDesigns {
   return { comments: { nextNumber: 1, items: [] }, speech: { nextNumber: 1, items: [] } };
@@ -18,25 +18,28 @@ export function savedObsDesignId(value: unknown): string {
   if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)) throw new Error('保存したデザインの識別子が正しくありません。');
   return value;
 }
-function parseCollection<T extends Target>(target: T, input: unknown): SavedObsDesignCollection<T> {
+export function parseSavedDesignCollection<D>(input: unknown, validate: (value: unknown) => D): SavedDesignCollection<D> {
   const data = record(input, ['nextNumber', 'items']);
   if (!positiveInteger(data.nextNumber) || !Array.isArray(data.items) || data.items.length > savedObsDesignLimit) throw new Error('保存したデザインの件数・番号が正しくありません。');
   const nextNumber = data.nextNumber;
   const items = data.items.map(inputItem => {
     const item = record(inputItem, ['id', 'number', 'design']);
     if (!positiveInteger(item.number) || item.number >= nextNumber) throw new Error('保存したデザインの番号が正しくありません。');
-    return { id: savedObsDesignId(item.id), number: item.number, design: validateObsDesign(target, item.design) };
+    return { id: savedObsDesignId(item.id), number: item.number, design: validate(item.design) };
   });
   if (new Set(items.map(item => item.id)).size !== items.length || new Set(items.map(item => item.number)).size !== items.length) throw new Error('保存したデザインの番号・識別子が重複しています。');
   return { nextNumber, items };
 }
 export function validateSavedObsDesigns(input: unknown): SavedObsDesigns {
   const data = record(input, ['comments', 'speech']);
-  return { comments: parseCollection('comments', data.comments), speech: parseCollection('speech', data.speech) };
+  return {
+    comments: parseSavedDesignCollection(data.comments, value => validateObsDesign('comments', value)),
+    speech: parseSavedDesignCollection(data.speech, value => validateObsDesign('speech', value)),
+  };
 }
-function append<T extends Target>(target: T, collection: SavedObsDesignCollection<T>, input: unknown): SavedObsDesignCollection<T> {
+export function appendSavedDesign<D>(collection: SavedDesignCollection<D>, input: unknown, validate: (value: unknown) => D): SavedDesignCollection<D> {
   const data = record(input, ['id', 'design']);
-  const id = savedObsDesignId(data.id), design = validateObsDesign(target, data.design);
+  const id = savedObsDesignId(data.id), design = validate(data.design);
   const existing = collection.items.find(item => item.id === id);
   if (existing) {
     if (JSON.stringify(existing.design) !== JSON.stringify(design)) throw new Error('同じ保存要求に異なるデザインが指定されています。');
@@ -46,9 +49,15 @@ function append<T extends Target>(target: T, collection: SavedObsDesignCollectio
   return { nextNumber: collection.nextNumber + 1, items: [...collection.items, { id, number: collection.nextNumber, design }] };
 }
 export function addSavedObsDesign(library: SavedObsDesigns, target: Target, input: unknown): SavedObsDesigns {
-  return target === 'comments' ? { ...library, comments: append(target, library.comments, input) } : { ...library, speech: append(target, library.speech, input) };
+  return target === 'comments'
+    ? { ...library, comments: appendSavedDesign(library.comments, input, value => validateObsDesign('comments', value)) }
+    : { ...library, speech: appendSavedDesign(library.speech, input, value => validateObsDesign('speech', value)) };
+}
+export function removeSavedDesign<D>(collection: SavedDesignCollection<D>, id: unknown): SavedDesignCollection<D> {
+  const key = savedObsDesignId(id);
+  const items = collection.items.filter(item => item.id !== key);
+  return items.length === collection.items.length ? collection : { ...collection, items };
 }
 export function removeSavedObsDesign(library: SavedObsDesigns, target: Target, id: unknown): SavedObsDesigns {
-  const key = savedObsDesignId(id);
-  return { ...library, [target]: { ...library[target], items: library[target].items.filter(item => item.id !== key) } };
+  return { ...library, [target]: removeSavedDesign<ObsDesigns[Target]>(library[target], id) };
 }

@@ -143,11 +143,12 @@ function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('expected record');
   return value as Record<string, unknown>;
 }
-export function sourceSetup(obs = new FakeSourceObs()) {
+export function sourceSetup(obs = new FakeSourceObs(), measureClock = async () => ({ width: 236, height: 108, top: 20, right: 18 })) {
   const states: ObsSourceRegistrationState[] = [];
   const phone: SmartphoneView = structuredClone(smartphoneView);
   phone.devices.push({ ...structuredClone(phone.devices[0]), id: '11111111-1111-4111-8111-111111111113', name: 'スマホB', obsLocalPort: 12001 });
   const controller = new ObsSourceRegistrationController({
+    measureClock,
     obs, baseUrl: () => 'http://127.0.0.1:3100', onState: state => states.push(state),
     smartphone: () => ({
       snapshot: () => structuredClone(phone),

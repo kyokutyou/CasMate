@@ -75,6 +75,22 @@ it('retains the approved sample arrow, expanding wave, sparks and drawn ring',()
  expect(marker.querySelector('.point-ring')).not.toBeNull();
  marker.remove();
 });
+it.each([[736,414],[1920,1080],[1080,1920]])('keeps the exact anchor with independently scaled point labels and rings at %ix%i',(width,height)=>{
+ vi.stubGlobal('ResizeObserver',class{observe(){}});
+ const layer=document.createElement('div');document.body.append(layer);
+ vi.spyOn(layer,'getBoundingClientRect').mockReturnValue({width,height} as DOMRect);
+ for(const sizeScale of [.25,1,2]){
+  const marker=placeMarker(layer,.4,.55,1920,{intent:'danger',duration:0,sizeScale});
+  const label=marker.querySelector<HTMLElement>('.point-label')!,dot=marker.querySelector<HTMLElement>('.point-dot')!,ring=marker.querySelector('.point-ring')!,svg=marker.querySelector('svg')!;
+  const unit=width/1920*1920/736*sizeScale;
+  expect(parseFloat(label.style.width)).toBeCloseTo(110*unit);expect(parseFloat(label.style.fontSize)).toBeCloseTo(14*unit);
+  expect(parseFloat(dot.style.width)).toBeCloseTo(56*unit);expect(parseFloat(dot.style.left)).toBeCloseTo(40);expect(parseFloat(dot.style.top)).toBeCloseTo(55);
+  const view=svg.getAttribute('viewBox')!.split(' ').map(Number);
+  expect(Number(ring.getAttribute('cx'))/view[2]).toBeCloseTo(.4,12);expect(Number(ring.getAttribute('cy'))/view[3]).toBeCloseTo(.55,12);
+ }
+ const widths=[...layer.querySelectorAll<HTMLElement>('.point-dot')].map(node=>parseFloat(node.style.width));
+ expect(widths[0]*4).toBeCloseTo(widths[1]);expect(widths[2]).toBeCloseTo(widths[1]*2);
+});
 // Captured from the approved compact sample, independently of production code.
 it.each(sampleFrames)('matches the approved $intent sample at $age ms',sample=>{
  const frame=pointSceneFrame(sample.age,sample.intent);

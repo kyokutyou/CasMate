@@ -11,9 +11,9 @@ it('単一窓を対象切替・最小化復元・前面化し、確認後に通�
   };
   const create = vi.fn(() => window), saveBounds = vi.fn(async () => undefined);
   const controller = new ObsDesignWindowController({ create, saveBounds });
-  await controller.show('comments'); await controller.show('speech');
-  expect(create).toHaveBeenCalledOnce(); expect(window.select).toHaveBeenLastCalledWith('speech');
-  expect(window.restore).toHaveBeenCalledTimes(2); expect(window.focus).toHaveBeenCalledTimes(2);
+  await controller.show('comments'); await controller.show('speech'); await controller.show('clock');
+  expect(create).toHaveBeenCalledOnce(); expect(window.select).toHaveBeenLastCalledWith('clock');
+  expect(window.restore).toHaveBeenCalledTimes(3); expect(window.focus).toHaveBeenCalledTimes(3);
   const preventDefault = vi.fn(); listeners.get('close')?.({ preventDefault });
   expect(preventDefault).toHaveBeenCalledOnce(); expect(window.requestClose).toHaveBeenCalledOnce(); expect(window.hide).not.toHaveBeenCalled();
   await controller.closeReady();

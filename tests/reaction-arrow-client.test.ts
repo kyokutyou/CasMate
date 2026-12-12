@@ -67,6 +67,19 @@ it('bounds accepted canvas storage, clips PC drawing, and disposes timers and an
 it.each([[736,414],[320,1000],[3000,100]])('keeps clicked tips exact and short-arrow starts inside a %ix%i image',(w,h)=>{
  for(const x of [0,.01,.35,.5,.99,1])for(const y of [0,.01,.5,.99,1]){const p={x,y},a=shortArrow(p,w,h);expect(a.to).toEqual(p);expect(a.from).not.toEqual(p);expect(a.from.x).toBeGreaterThanOrEqual(0);expect(a.from.x).toBeLessThanOrEqual(1);expect(a.from.y).toBeGreaterThanOrEqual(0);expect(a.from.y).toBeLessThanOrEqual(1);}
 });
+it.each([.25,1,2])('scales arrow strokes, heads and label by %s while preserving its exact line and endpoints',sizeScale=>{
+ const {c,ops}=context(),label=document.createElement('span'),root=document.createElement('div');
+ const from={x:.2,y:.7},to={x:.8,y:.25},W=736,H=414;
+ drawArrowFrame(c,label,root,from,to,W,H,1600,{sizeScale});
+ expect(ops.find(op=>op[0]==='stroke')?.[3]).toBe(2.4*sizeScale);
+ const path=ops.filter(op=>op[0]==='move'||op[0]==='line');
+ expect(path[0]).toEqual(['move',from.x*W,from.y*H]);expect(path[1]).toEqual(['line',to.x*W,to.y*H]);
+ expect(path[3]).toEqual(['line',to.x*W,to.y*H]);expect(path[4]).toEqual(['move',to.x*W,to.y*H]);
+ const headLength=Math.hypot(Number(path[2][1])-to.x*W,Number(path[2][2])-to.y*H);
+ expect(headLength).toBeCloseTo(18*Math.hypot(1,.53)*sizeScale,8);
+ expect(parseFloat(label.style.width)).toBe(82*sizeScale);
+ if(sizeScale!==1){expect(parseFloat(label.style.height)).toBe(27*sizeScale);expect(parseFloat(label.style.fontSize)).toBe(14*sizeScale);}
+});
 const original=readFileSync('tests/fixtures/reaction-arrow-sample-reference.txt','utf8');
 it.each([0,99,100,460,650,820,900,950,1100,1240,1470,1600,3399,3400,3570,3650,3740,3980,4000])('matches the approved sample canvas strokes and label at %ims',age=>{
  const from={x:.2,y:.7},to={x:.8,y:.25},W=736,H=414,a=context(),b=context(),labelA=document.createElement('span'),labelB=document.createElement('span'),rootA=document.createElement('div'),rootB=document.createElement('div');

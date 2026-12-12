@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultSettings } from '../src/main/core/settings';
 import { smartphoneView } from './fixtures/smartphone-view';
 import type { AppSnapshot } from '../src/shared/types';
+import { managementSections } from '../src/renderer/management-navigation';
 
 const mocks = vi.hoisted(() => ({
   snapshot: null as AppSnapshot | null,
@@ -203,14 +204,14 @@ describe('管理画面のコメントソース操作', () => {
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
   });
 
-  it('旧カード開閉記憶を無視しホームを開き、15の共通編集先へ案内する', () => {
+  it('旧カード開閉記憶を無視しホームを開き、現行の全編集先へ案内する', () => {
     localStorage.setItem('casmate.management.cards.sources', 'false');
     render(<Dashboard />);
     expect(screen.getByRole('heading', { name: '配信のホーム', level: 1 })).toBeVisible();
     expect(screen.getAllByRole('switch')).toHaveLength(5);
     fireEvent.click(screen.getByRole('button', { name: '設定', exact: true }));
     const entries = document.querySelectorAll('.management-categories .management-entry');
-    expect(entries).toHaveLength(15);
+    expect(Array.from(entries, entry => entry.id)).toEqual(managementSections.flatMap(group => group.items.map(([id]) => `settings-${id}`)));
     expect(screen.getByRole('button', { name: /^OBSにソースを追加/ })).toBeVisible();
     for (const entry of entries) {
       fireEvent.click(entry);

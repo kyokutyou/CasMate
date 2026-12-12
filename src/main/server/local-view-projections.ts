@@ -15,7 +15,7 @@ export function readOnlySnapshot(snapshot: AppSnapshot): Record<string, unknown>
   delete sanitized.updateNotices;
   delete sanitized.initialSetup;
   const settings = sanitized.settings as {
-    application?: { managementTheme?: unknown; managementTextSize?: unknown; obsDesignWindow?: unknown; obsSavedDesigns?: unknown };
+    application?: { managementTheme?: unknown; managementTextSize?: unknown; obsDesignWindow?: unknown; obsSavedDesigns?: unknown; obsClock?: unknown };
     sources?: { shitaraba?: Record<string, unknown> };
     speechRecognition?: unknown;
     speechRecognitionOverlay?: unknown;
@@ -27,6 +27,7 @@ export function readOnlySnapshot(snapshot: AppSnapshot): Record<string, unknown>
     delete settings.application.managementTextSize;
     delete settings.application.obsDesignWindow;
     delete settings.application.obsSavedDesigns;
+    delete settings.application.obsClock;
   }
   if (settings) delete settings.speechRecognition;
   if (settings) delete settings.speechRecognitionOverlay;
@@ -52,7 +53,7 @@ export function readOnlyEvent(event: RealtimeEvent): RealtimeEvent | null {
   const cloned = structuredClone(event) as typeof event;
   const payload = cloned.payload as {
     section?: string;
-    value?: { shitaraba?: Record<string, unknown>; managementTheme?: unknown; managementTextSize?: unknown; obsDesignWindow?: unknown; obsSavedDesigns?: unknown };
+    value?: { shitaraba?: Record<string, unknown>; managementTheme?: unknown; managementTextSize?: unknown; obsDesignWindow?: unknown; obsSavedDesigns?: unknown; obsClock?: unknown };
   };
   if (payload.section === 'sources' && payload.value?.shitaraba) {
     delete payload.value.shitaraba.nextThread;
@@ -62,6 +63,7 @@ export function readOnlyEvent(event: RealtimeEvent): RealtimeEvent | null {
     delete payload.value.managementTextSize;
     delete payload.value.obsDesignWindow;
     delete payload.value.obsSavedDesigns;
+    delete payload.value.obsClock;
   }
   if (payload.section === 'speechRecognition' || payload.section === 'speechRecognitionOverlay') return null;
   if (payload.section === 'aiListener') return null;

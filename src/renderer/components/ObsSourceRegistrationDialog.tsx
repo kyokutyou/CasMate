@@ -1,8 +1,9 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { isObsTestOverlay } from '../../shared/obs-source-test';
 import { obsOverlayDefinitions, type ObsSourceAddRequest, type ObsSourceContext, type ObsSourceOperation, type ObsSourceRegistrationState, type ObsSourceTarget } from '../../shared/obs-source-registration';
 import type { ObsControlView } from '../../shared/obs-control';
 import type { SmartphoneView } from '../../shared/smartphone';
-import { ManagementNavigation, type ManagementPage } from '../management-navigation';
+import { ManagementNavigation, obsOverlayByEditor, type ManagementPage } from '../management-navigation';
 import './obs-source-registration-dialog.css';
 import { ObsSourceTestControls, type ObsSourceTestControlsProps } from './ObsSourceTestControls';
 
@@ -215,12 +216,12 @@ export function ObsSourceRegistrationDialog({ request, state, obs, smartphone, s
     void refreshContext(request, { collection: sourceContext.collection, inputUuid: selection.current.inputUuid });
   }, [contextRevision, request, connected, blockedReason, busy, loading, sourceContext, refreshContext]);
   useEffect(() => {
-    const onListenerEditor = request?.target.kind === 'overlay' &&
-      (request.target.overlay === 'reactions' && navigation?.editor === 'listenerReactions' || request.target.overlay === 'poll' && navigation?.editor === 'listenerPoll');
+    const onOverlayEditor = request?.target.kind === 'overlay' && navigation?.editor && !navigation.initialSetup &&
+      obsOverlayByEditor.get(navigation.editor) === request.target.overlay;
     const onEntryPage = request?.page && navigation?.page === request.page && !navigation.editor;
     const onEntry = request?.initialSetup
       ? navigation?.initialSetup && request.entry.isConnected
-      : onEntryPage || onListenerEditor || request && navigation?.editor === ownerOf(request.target);
+      : onEntryPage || onOverlayEditor || request && navigation?.editor === ownerOf(request.target);
     if (request && navigation && !onEntry) {
       dialog.current?.close(); callbacks.current.onClose();
     }
@@ -243,14 +244,12 @@ export function ObsSourceRegistrationDialog({ request, state, obs, smartphone, s
     }
   }, [awaitingOperation, lastOperation, state, refreshContext]);
 
-  const close = (restoreFocus = true) => {
+  const close = () => {
     const entry = latestRequest.current?.entry;
     dialog.current?.close(); callbacks.current.onClose();
-    if (restoreFocus) {
-      const destination = entry?.isConnected && !entry.closest('[hidden]') ? entry
-        : document.getElementById('editor-heading') ?? document.getElementById('page-heading');
-      destination?.focus({ preventScroll: true });
-    }
+    const destination = entry?.isConnected && !entry.closest('[hidden]') ? entry
+      : document.getElementById('editor-heading') ?? document.getElementById('page-heading');
+    destination?.focus({ preventScroll: true });
   };
   const unfinishedBlocked = targetUnfinished.length > 1 && !retry ? '未完了・結果不明の登録が複数あります。「登録の詳細」で再確認する操作を選んでください。'
     : requestedRetry && !retry && !(lastOperation?.id === requestedRetry && ['succeeded', 'failed'].includes(lastOperation.status))
@@ -323,7 +322,7 @@ export function ObsSourceRegistrationDialog({ request, state, obs, smartphone, s
   };
   const targetTitle = request?.target.kind === 'overlay' ? obsOverlayDefinitions[request.target.overlay].title : request?.title ?? '';
   const sourceChoiceVisible = sourceSelectFocused || !retry && Boolean(sourceContext && (sourceContext.candidates.length > 1 || inputSelectionRequired));
-  const openConnection = () => { const entry = request?.entry; close(false); if (entry) navigation?.open('obsControl', entry); };
+  const openConnection = () => { const entry = request?.entry; close(); if (entry) navigation?.open('obsControl', entry); };
   const connectionAction = !connected || connectionFocused;
   const registrationAction = <button type="button" data-action="register" aria-describedby={`${id}-status`} aria-disabled={connectionAction ? !navigation : cannotAdd} aria-busy={Boolean(registrationPending)}
     onFocus={() => { if (!connected) setConnectionFocused(true); }} onBlur={() => setConnectionFocused(false)}
@@ -418,7 +417,7 @@ export function ObsSourceRegistrationDialog({ request, state, obs, smartphone, s
             {(contextRefreshError || contextRefreshWarning || (loading && sourceContext)) && <p>{contextRefreshError || contextRefreshWarning || 'OBSの一覧を更新しています…'}</p>}
           </div>
         </div>
-        {request.target.kind === 'overlay' && ['poll','reactions'].includes(request.target.overlay) ? <div className="obs-registration-actions">{registrationAction}</div> : request.target.kind === 'overlay' ? <ObsSourceTestControls selection={sourceContext && selectedScene && chosenInput ? { target: request.target, collection: sourceContext.collection, sceneUuid: selectedScene, inputUuid: chosenInput } : null}
+        {request.target.kind === 'overlay' && !isObsTestOverlay(request.target.overlay) ? <div className="obs-registration-actions">{registrationAction}</div> : request.target.kind === 'overlay' ? <ObsSourceTestControls selection={sourceContext && selectedScene && chosenInput ? { target: request.target, collection: sourceContext.collection, sceneUuid: selectedScene, inputUuid: chosenInput } : null}
           state={testState} context={testContext} contextRevision={contextRevision} action={testAction} prepare={prepareTest} blocked={!connected || Boolean(blockedReason || state?.busy || loading || contextRefreshError || retryBlocked)}
           startLabel={request.target.kind === 'overlay' && request.target.overlay === 'comments' ? 'コメント受信テスト' : undefined}
           notice={(message, error) => onTestNotice?.(message, error)} registrationAction={registrationAction}/>
@@ -449,7 +448,7 @@ export function ObsSourceRegistrationDialog({ request, state, obs, smartphone, s
               <li>名前と配置を調整します。スマホで送信を開始し、OBSで映像・音声を確認します。</li></ol>
             <p>同じ入力は既存ソースを共有し、UDP受信の重複を避けてください。受信中の表示だけではOBSでの映像・音声の成功を保証しません。</p>
           </> : <><code>{manualUrl}</code><button type="button" className="secondary obs-registration-copy" aria-disabled={copyBusy} aria-busy={copyBusy} onClick={() => void copyUrl()}>URLをコピー</button>
-            <ol><li>OBSの「ソース」で<strong>「＋」→「ブラウザ」</strong>を選ぶ</li><li>URLを貼り付ける</li><li>幅・高さを調整して「OK」</li></ol></>}
+            <ol><li>OBSの「ソース」で<strong>「＋」→「ブラウザ」</strong>を選ぶ</li><li>URLを貼り付ける</li><li>{request.target.kind === 'overlay' && request.target.overlay === 'clock' ? '幅・高さをOBSの基本キャンバスと同じ値にして「OK」' : '幅・高さを調整して「OK」'}</li></ol></>}
         </div></details>
       </div>
       </>}

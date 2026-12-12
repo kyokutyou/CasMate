@@ -2,25 +2,26 @@ import { resolveYouTubeLiveTarget } from '../sources/youtube-source';
 import { reactionSticker } from '../../shared/reaction-stickers';
 import { validReactionPointIntent, type ReactionPointIntent } from '../../shared/reaction-point';
 import { validArrowPoint } from '../../shared/reaction-arrow';
-import { ReactionStickerPlacement } from './reaction-sticker-placement';
+import { ReactionStickerPlacement, reactionStickerSize } from './reaction-sticker-placement';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { defaultReactionSettings, validReactionPreviewSettings, validReactionSettings, validReactionRegion, type ReactionKind, type ReactionDesktopEvent, reactionRecord as record, type ReactionRegion, type ReactionPreviewSettings, type ReactionSettings, type ReactionManagementSnapshot, type ReactionSnapshot, type ReactionEvent, type ReactionDesktopMarker, type ReactionWindow, type ReactionPublicationState } from '../../shared/listener-reactions';
+import { defaultReactionSettings, validReactionPreviewSettings, validReactionSettings, validReactionRegion, validReactionSizePercent, reactionSizeGroup, REACTION_SIZE_GROUPS, type ReactionSizeGroup, type ReactionKind, type ReactionDesktopEvent, reactionRecord as record, type ReactionRegion, type ReactionPreviewSettings, type ReactionSettings, type ReactionManagementSnapshot, type ReactionSnapshot, type ReactionEvent, type ReactionDesktopMarker, type ReactionWindow, type ReactionPublicationState } from '../../shared/listener-reactions';
 import type { ObsVisualReader } from '../obs/obs-visual';
-import { ReactionFrames, type StoredReactionFrame } from './reaction-frames';
+import { ReactionFrames, type ReactionFrameReference, type StoredReactionFrame } from './reaction-frames';
 import type { ReactionPersistence } from './reaction-store';
 import type { ReactionPublication } from './reaction-publication';
-import { detectReactionRange, manualReactionBinding, NoReactionCaptureError, rangeRecoveryChanged, ReactionRangeError,
+import type { ReactionCaptureChoices, ReactionCapturePreference } from '../../shared/listener-reactions';
+import { captureSceneKey, captureWindowOptionKey, sameWindowHint, listReactionCaptureChoices, detectReactionRange, manualReactionBinding, NoReactionCaptureError, ReactionEmptyCaptureError, rangeRecoveryChanged, ReactionRangeError, ReactionMonitorSizeError, relativeReactionRange, projectReactionRange,
   type ReactionDependencies, type ReactionRangeRead, type ReactionRangeRecovery, type ReactionWindowClass } from './reaction-range';
-import { reactionCanvasViewport } from './reaction-geometry';
-import { isReactionDisplay, reactionDisplayGeometry, REACTION_MANAGEMENT_POLL_INTERVAL_MS, REACTION_MANAGEMENT_POLL_TIMEOUT_MS, REACTION_WINDOW_INVENTORY_MAX_AGE_MS } from '../../shared/listener-reactions';
-import { ReactionDesktopSession, type AutomaticStart, type AutomaticStartOptions, type EditResume, type FollowOrigin,
-  type MonitorPin, type RecoveryEvidence, type RecoveryWait } from './reaction-desktop-session';
+import { assessReactionViewport, outsideCaptureEdges, reactionCanvasViewport } from '../../shared/reaction-viewport';
+import { isReactionDisplay, reactionWindowChoiceKey, reactionDisplayGeometry, REACTION_MANAGEMENT_POLL_INTERVAL_MS, REACTION_MANAGEMENT_POLL_TIMEOUT_MS, REACTION_WINDOW_INVENTORY_MAX_AGE_MS } from '../../shared/listener-reactions';
+import { ReactionDesktopSession, type AutomaticStart, type AutomaticStartOptions, type EditPhase, type EditResume, type RunningTarget, type FollowOrigin,
+  type EditWait, type WindowSource, type ManualMonitorCapture, type MonitorPin, type RecoveryEvidence, type RecoveryWait } from './reaction-desktop-session';
 
 export class ReactionError extends Error {
   constructor(readonly status: number, message: string, readonly retiredFrame?: { generation?: number }) { super(message); }
 }
-type AutomaticRange = Pick<Awaited<ReturnType<typeof detectReactionRange>>, 'target' | 'region' | 'binding' | 'recovery'>;
+type AutomaticRange = Pick<Awaited<ReturnType<typeof detectReactionRange>>, 'target' | 'region' | 'binding' | 'recovery' | 'layout'>;
 type ProgramScene = Pick<StoredReactionFrame, 'context' | 'scene'>;
 type PreparedSave = { verify: () => Promise<void>; activate: () => void; restored?: () => void };
 const PROGRAM_CHECK_INTERVAL = 1000;
@@ -36,7 +37,17 @@ const programIdentity = (context: string) => {
   return [collection, scene] as const;
 };
 const sameProgramScene = (a: string, b: string) => JSON.stringify(programIdentity(a)) === JSON.stringify(programIdentity(b));
+const containsRegion = (outer: ReactionRegion, inner: ReactionRegion) => outsideCaptureEdges(outer, inner).length === 0;
 const monitorDisconnected = '対象モニターが切断されました。選択し直してください。';
+class EditPreparationUnavailable extends ReactionError {
+  constructor(message: string) { super(409,message); }
+}
+class EditImageExpired extends ReactionError {
+  constructor() { super(409, '新しいOBS画像を待っています。'); }
+}
+class EditWindowUnavailable extends Error {
+  constructor(readonly wait?: EditWait) { super('赤枠は保存されています。PC表示に使うウィンドウを選び直してください。'); }
+}
 class MonitorDisconnectedError extends ReactionError {
   constructor() { super(409, monitorDisconnected); }
 }
@@ -46,8 +57,7 @@ class ViewportUnavailableError extends ReactionError {
   }
 }
 const findMonitor = (windows: ReactionWindow[], monitor: MonitorPin) => windows.find(w => w.id === monitor.id && isReactionDisplay(w));
-const matchesWindowHint = (window: ReactionWindow, hint: Pick<ReactionWindow,'title'|'className'|'processName'>) =>
-  window.title === hint.title && window.className === hint.className && window.processName.toLowerCase() === hint.processName.toLowerCase();
+const matchesWindowHint = sameWindowHint;
 const windowSignature = (windows: ReactionWindow[], classes: ReactionWindowClass[]) => JSON.stringify(windows
   .filter(window => classes.some(c => c.className === window.className && c.processName.toLowerCase() === window.processName.toLowerCase()))
   .map(window => JSON.stringify([window.id, window.pid, window.title, window.minimized, ...(isReactionDisplay(window) ? [reactionDisplayGeometry(window)] : [])])).sort());
@@ -56,6 +66,7 @@ export interface ReactionDesktop {
   subscribeInventory?(listener: () => void): () => void;
   demand(value: boolean): void;
   prepare(): Promise<void>;
+  discardPendingPreparation?(): void;
   render(bounds: { x: number; y: number; width: number; height: number } | null): void;
   marker(data: ReactionDesktopMarker): void;
   reaction(data: ReactionDesktopEvent): void;
@@ -82,6 +93,10 @@ export class ReactionController {
   private dependencies: ReactionDependencies | null = null;
   private message = '';
   private previewUntil = 0;
+  private readonly chosenWindows = new Map<string, { id:string; pid:number; hint:ReactionWindow; ambiguous:boolean } | null>();
+  private captureList?: { generation: number; choices: ReactionCaptureChoices; preview?: { preference: ReactionCapturePreference; target: ReactionWindow; region: ReactionRegion | null; full?:ReactionRegion } };
+  private listingCaptures = false;
+  private nextCaptureListAt = -Infinity;
   private lastCapture = -Infinity;
   private frameGeneration = 0;
   private timer: ReturnType<typeof setInterval>;
@@ -113,7 +128,10 @@ export class ReactionController {
         this.frameGeneration = frames.generation;
         this.pauseForObs('映像が変わりました。範囲を確認してください。');
       }
-      if (frame) this.tryPublishStart();
+      if (frame) {
+        if (this.session.edit?.waiting?.reason === 'image') void this.resumeEditedDesktop(this.epoch);
+        this.tryPublishStart();
+      }
       this.changed();
     });
     this.unsubscribeInventory = desktop.subscribeInventory?.(() => this.tryPublishStart());
@@ -132,9 +150,18 @@ export class ReactionController {
   private confirmDisplay(target: ReactionWindow) { this.monitorConfirmation=isReactionDisplay(target)?{id:target.id,geometry:reactionDisplayGeometry(target)}:null; }
   private displayChanged(target: ReactionWindow) {
     if (!isReactionDisplay(target) || this.monitorConfirmation?.id!==target.id || this.monitorConfirmation.geometry===reactionDisplayGeometry(target)) return false;
+    const manual = this.runningTarget?.manualMonitor ?? this.session.edit?.resume.manualMonitor;
+    this.invalidateMonitorDisplay(manual);
+    return true;
+  }
+  private invalidateMonitorDisplay(manual?: ManualMonitorCapture) {
     this.monitorConfirmation=null;
     if(this.settings.binding)this.settings.binding={...this.settings.binding,context:'invalid'};
-    this.frames.invalidate('モニターの位置・解像度が変わりました。範囲を再確認してください。');return true;
+    if (manual && manual.context === this.program?.context && manual.scene === this.program.scene) {
+      const monitor = { id:`display:${manual.preference.monitor}` };
+      this.waitForRecovery({ context:manual.context, monitor, manualMonitor:manual }, '同じモニターの位置と解像度を確認しています。', { inputs:true });
+    }
+    this.frames.invalidate('モニターの位置・解像度が変わりました。表示先と赤枠を確認してください。');
   }
   subscribe(listener: (event: 'snapshot' | 'reaction' | 'shutdown', data: ReactionSnapshot | ReactionEvent) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private changed() { const snapshot = this.publicView(); for (const listener of this.listeners) listener('snapshot', snapshot); }
@@ -159,17 +186,81 @@ export class ReactionController {
       this.stopDesktop('公開は停止中です。');
     }
   }
-  preview() { if (this.isAvailable()) { this.previewUntil = this.frames.monotonicNow() + MANAGEMENT_PREVIEW_LEASE; this.desktop.demand(true); } }
+  preview() {
+    if (!this.isAvailable()) return;
+    this.previewUntil = this.frames.monotonicNow() + MANAGEMENT_PREVIEW_LEASE;
+    this.desktop.demand(true);
+    void this.refreshCaptureChoices();
+  }
+  private async refreshCaptureChoices() {
+    const frame = this.frames.latest(), inventory = this.desktop.inventory();
+    if (!frame || this.listingCaptures) return;
+    if (!inventory.windows.length && !this.settings.capturePreferences?.some(p => p.sceneKey === captureSceneKey(frame.context))) return;
+    const generation = this.frames.generation, now = this.frames.monotonicNow();
+    if (now < this.nextCaptureListAt && (!this.captureList || this.captureList.generation === generation)) return;
+    this.listingCaptures = true;
+    this.nextCaptureListAt = now + 3000;
+    try {
+      const preference = this.settings.capturePreferences?.find(p => p.sceneKey === captureSceneKey(frame.context));
+      const calibration = this.previewPreference(frame);
+      const target = calibration && this.captureTarget(calibration, inventory.windows);
+      const preview = calibration && target && !target.minimized ? { preference:calibration, target:{ ...target }, region:null } : undefined;
+      const read = this.read();
+      const selected = this.selected(inventory.windows);
+      const manualMonitor = !this.scenePreference(frame) && selected && isReactionDisplay(selected) ? selected : undefined;
+      const choices = await listReactionCaptureChoices(read, frame, inventory.windows, this.settings.binding, AbortSignal.timeout(8000), preview, manualMonitor);
+      if (preference?.window) {
+        const selected = this.preferredWindow(preference, inventory.windows);
+        if (selected) choices.selectedKey = captureWindowOptionKey(preference.key, preference.input, selected);
+      }
+      if (this.isAvailable() && read.valid() && this.frames.get(frame.metadata.id)) this.captureList = { generation, choices, preview };
+    } catch { this.captureList = undefined; }
+    finally { this.listingCaptures = false; }
+  }
   private inventoryAge(inventory: ReturnType<ReactionDesktop['inventory']>) {
     return inventory.observedMonotonicAt === undefined ? this.now() - inventory.observedAt : this.frames.monotonicNow() - inventory.observedMonotonicAt;
   }
+  private preferredWindow(preference: ReactionCapturePreference, windows: ReactionWindow[]) {
+    const hint = preference.window;
+    if (!hint) return undefined;
+    const peers = windows.filter(w => sameWindowHint(w, hint));
+    const instance = this.chosenWindows.get(preference.sceneKey);
+    if (instance === null) return undefined;
+    if (instance) return peers.find(w => w.id === instance.id && w.pid === instance.pid);
+    return !preference.instanceOnly && peers.length === 1 ? peers[0] : undefined;
+  }
+  private captureTarget(preference: ReactionCapturePreference, windows: ReactionWindow[]) {
+    return preference.window ? this.preferredWindow(preference, windows) : windows.find(w => isReactionDisplay(w) && w.title === preference.monitor);
+  }
+  private previewPreference(frame?: ReactionFrameReference | null) {
+    const preference = !this.enabled && frame ? this.scenePreference(frame) : undefined;
+    return preference?.manualRange ? preference : undefined;
+  }
+  private managementTarget(preference?: ReactionCapturePreference) {
+    return preference ? preference.window ?? { title:preference.monitor, className:'@display', processName:'@display' } : this.settings.target;
+  }
   private selected(windows = this.desktop.inventory().windows) {
     const hint = this.settings.target; if (!hint) return undefined;
+    const edit = this.session.edit;
+    const frame = this.frames.latest() ?? (edit?.kind === 'editing' && edit.resume.generation === this.frames.generation ? edit.resume.reference : undefined);
+    const pref = frame && this.settings.capturePreferences?.length ? this.scenePreference(frame) : undefined;
+    if (pref?.window && sameWindowHint(hint, pref.window)) return this.preferredWindow(pref, windows);
+    const pin = this.runningTarget?.explicitWindow ? this.runningTarget : edit?.resume.explicitWindow && this.targetKey() === edit.resume.targetKey
+      ? { id:edit.resume.targetId, pid:edit.resume.pid } : undefined;
+    if (pin) return windows.find(w => w.id === pin.id && w.pid === pin.pid && sameWindowHint(w, hint));
     const similar = windows.filter(w => w.processName.toLowerCase() === hint.processName.toLowerCase() && w.className === hint.className);
     const exact = similar.filter(w => w.title === hint.title);
     return exact.length === 1 ? exact[0] : !isReactionDisplay(hint) && similar.length === 1 ? similar[0] : undefined;
   }
   private targetKey(target = this.settings.target) { return JSON.stringify(target ? [target.title,target.processName,target.className] : null); }
+  private scenePreference(frame: ReactionFrameReference) {
+    const { capturePreferences, target, binding } = this.settings;
+    const sceneKey = captureSceneKey(frame.context);
+    const preference = capturePreferences?.find(p => p.sceneKey === sceneKey);
+    if (this.settings.manualTargetScene === sceneKey ||
+        target && binding?.context === frame.context && !(preference?.window ? sameWindowHint(target, preference.window) : isReactionDisplay(target) && target.title === preference?.monitor)) return undefined;
+    return preference;
+  }
   private editToken() { return this.session.edit?.kind === 'editing' ? this.operationToken() : undefined; }
   private operationToken() { return `${this.instance}:${this.epoch}`; }
   view(publication: ReactionPublicationState): ReactionManagementSnapshot {
@@ -178,8 +269,19 @@ export class ReactionController {
     const resume = this.session.recovery ? 'scene' : this.session.edit?.kind;
     const windows = this.desktop.inventory().windows;
     const running = this.runningTarget;
-    const selected = running ? windows.find(w => w.id === running.id && w.pid === running.pid) : this.selected(windows);
-    return { instance: this.instance, revision: ++this.managementRevision, available: this.isAvailable(), error: this.error, settings: structuredClone(this.settings), windows, selectedId: selected?.id ?? '', frame: this.frames.metadata(), publication, desktop: { enabled: this.enabled, showing: this.showing, message: this.message, preparing, operationToken: this.operationToken(), ...(resume ? {resume} : {}), editToken: this.editToken() }, generation: this.frames.generation };
+    const frame = this.frames.latest();
+    const calibration = this.previewPreference(frame);
+    const selected = resume === 'target' ? undefined : running ? windows.find(w => w.id === running.id && w.pid === running.pid) :
+      calibration ? this.captureTarget(calibration, windows) : this.selected(windows);
+    const captureChoices = this.captureList?.generation === this.frames.generation && frame ? this.captureList.choices : undefined;
+    const preview = captureChoices && this.captureList?.preview;
+    const manualPreview = calibration && resume !== 'target' ? (preview && selected && !selected.minimized && selected.id === preview.target.id &&
+      selected.pid === preview.target.pid && (!isReactionDisplay(selected) || reactionDisplayGeometry(selected) === reactionDisplayGeometry(preview.target)) &&
+      isDeepStrictEqual(preview.preference, calibration) ? preview.region : null) : undefined;
+    const settings = structuredClone({ ...this.settings, target:this.managementTarget(calibration) });
+    return { instance: this.instance, revision: ++this.managementRevision, available: this.isAvailable(), error: this.error, settings, windows, selectedId: selected?.id ?? '', frame: this.frames.metadata(), publication, captureChoices,
+      ...(manualPreview !== undefined && { manualPreview }),
+      viewportRegion:this.captureRegion ?? (manualPreview ? preview?.full : undefined), desktop: { enabled: this.enabled, showing: this.showing, message: this.message, preparing, operationToken: this.operationToken(), ...(resume ? {resume} : {}), editToken: this.editToken() }, generation: this.frames.generation };
   }
   async runDesktopPreparation(prepare: () => Promise<void>, expectedToken: unknown) {
     if (expectedToken !== undefined && expectedToken !== this.operationToken()) throw new ReactionError(409, '操作条件が変わりました。再試行してください。');
@@ -202,26 +304,79 @@ export class ReactionController {
     const recovering = this.session.recovery;
     const evidence = recovering?.wait.evidence;
     const watchWindows = !!(evidence?.inputs || evidence?.target || evidence?.viewport || evidence?.range?.classes.length || evidence?.work || recovering?.wait.observedRecovery);
-    this.desktop.demand(preview || this.enabled || this.session.edit?.kind === 'editing' || !!this.publishStart || !!follow?.monitor || watchWindows);
+    const trackWindows = preview || this.enabled || this.session.edit?.kind === 'editing' || !!this.publishStart || !!follow && (!!follow.monitor || this.chosenWindows.size > 0) || watchWindows;
+    this.desktop.demand(trackWindows);
+    if (!trackWindows) {
+      for (const [key, chosen] of this.chosenWindows) {
+        if (chosen?.ambiguous) this.chosenWindows.set(key, null);
+        else if (chosen) this.chosenWindows.delete(key);
+      }
+    }
     const frequentCapture = preview || this.online || this.publishStart;
     // Leave time for a similarly slow capture to finish before the image expires.
     const localRefreshAt = frame ? frame.requestedAt + LOCAL_FRAME_REFRESH - (frame.observedAt - frame.requestedAt) : -Infinity;
     const refreshLocalFrame = follow && this.enabled && now >= localRefreshAt;
-    const recoverImage = !frame && !!(evidence?.inputs || recovering?.wait.observedRecovery || recovering?.wait.windowsReady || evidence?.work?.outcome === 'ready');
+    const recoverImage = !frame && !!(this.session.edit?.waiting?.reason === 'image' || evidence?.inputs || recovering?.wait.observedRecovery || recovering?.wait.windowsReady || evidence?.work?.outcome === 'ready');
     if ((frequentCapture || refreshLocalFrame || recoverImage) && now - this.lastCapture >= (frequentCapture ? 500 : RECOVERY_CAPTURE_INTERVAL)) {
       this.lastCapture = now; void this.frames.tick();
     }
     const inventory = this.desktop.inventory(), selected = this.enabled ? inventory.windows.find(w => w.id === this.runningTarget?.id && w.pid === this.runningTarget.pid) : this.selected();
     const edit = this.session.edit, inventoryAge = this.inventoryAge(inventory);
     const freshInventory = inventoryAge >= 0 && inventoryAge < REACTION_WINDOW_INVENTORY_MAX_AGE_MS;
-    if (edit?.kind === 'editing' && this.targetKey() === edit.resume.targetKey && freshInventory && !inventory.windows.some(w => w.id === edit.resume.targetId && w.pid === edit.resume.pid)) this.stopDesktop('対象が閉じられました。選択し直してPC表示を開始してください。');
-    if (edit?.kind === 'editing' && this.session.edit === edit && !frame) {
-      this.session.editRange(edit.resume, 'confirmation');
-      this.message = '画像の期限が切れました。最新画像と範囲を確認して再開してください。';
-      this.changed();
+    let lostActiveInstance = false;
+    for (const [sceneKey, instance] of this.chosenWindows) {
+      if (!instance) continue;
+      if (!freshInventory && instance.ambiguous) {
+        if (edit?.kind === 'editing' && edit.resume.targetId === instance.id && edit.resume.pid === instance.pid) continue;
+        this.chosenWindows.set(sceneKey, null);
+        if (this.runningTarget?.id === instance.id && this.runningTarget.pid === instance.pid &&
+            this.settings.binding?.context && captureSceneKey(this.settings.binding.context) === sceneKey) lostActiveInstance = true;
+      } else if (freshInventory) {
+        if (inventory.windows.some(w => w.id === instance.id && w.pid === instance.pid)) {
+          if (!instance.ambiguous && inventory.windows.some(w => w.id !== instance.id && sameWindowHint(w, instance.hint))) instance.ambiguous = true;
+        } else if (instance.ambiguous) this.chosenWindows.set(sceneKey, null);
+        else this.chosenWindows.delete(sceneKey);
+      }
+    }
+    if (edit?.kind === 'editing' && edit.resume.captureSleep && freshInventory) {
+      const original = inventory.windows.find(w => w.id === edit.resume.targetId && w.pid === edit.resume.pid);
+      const originalSize = edit.resume.windowSize;
+      if (original && (original.minimized || edit.resume.captureSleep.reduced && originalSize &&
+          (original.width < originalSize.width || original.height < originalSize.height))) {
+        edit.resume.captureSleep.windowChangeSeen = true;
+        delete edit.resume.captureSleep.visibleSince;
+      }
+      else if (original) this.checkSleepingCapture(edit);
+    }
+    if (edit?.kind === 'editing' && edit.waiting?.reason === 'preparation') {
+      const wait = edit.waiting;
+      if (now >= wait.notBefore && wait.ready()) void this.resumeEditedDesktop(this.epoch);
+      else if (now >= wait.deadline) this.offerPreparationRetry(edit,wait);
+    } else if (edit?.preparing && !isReactionDisplay(this.settings.target) && edit.preparing.deadline > this.frames.monotonicNow()) {
+      try { this.editedTarget(edit.preparing.target); }
+      catch (error) {
+        if (error instanceof EditWindowUnavailable) {
+          if (error.wait) this.waitForEdit(edit, error.wait);
+          else this.requestEditTarget(edit);
+        }
+      }
+    } else if (edit?.kind === 'editing' && freshInventory) {
+      const pinned = edit.waiting?.target ?? (this.targetKey() === edit.resume.targetKey ? { id:edit.resume.targetId, pid:edit.resume.pid } : undefined);
+      if (pinned?.id && !inventory.windows.some(w => w.id === pinned.id && w.pid === pinned.pid)) {
+        if (isReactionDisplay(this.settings.target)) this.stopDesktop(monitorDisconnected);
+        else this.requestEditTarget(edit);
+      } else if (edit.waiting?.reason === 'size') {
+        if (!selected || selected.id !== pinned?.id || selected.pid !== pinned?.pid || !selected.minimized && edit.waiting.ready(selected)) {
+          void this.resumeEditedDesktop(this.epoch);
+        }
+      } else if (edit.waiting?.reason === 'inventory' || edit.waiting?.reason === 'restore' && (selected?.id !== pinned?.id || selected?.pid !== pinned?.pid || !selected?.minimized && edit.resume.captureSleep?.restored !== false)) {
+        void this.resumeEditedDesktop(this.epoch);
+      }
     }
     if (follow?.monitor && freshInventory && !findMonitor(inventory.windows, follow.monitor)) {
       this.stopDesktop(monitorDisconnected);
+    } else if (follow && this.enabled && lostActiveInstance) {
+      this.waitForRecovery(follow, '同名ウィンドウの追跡が途切れました。基準を選び直してください。', { inputs:true });
     } else if (this.enabled && freshInventory && (!selected || follow && selected.minimized)) {
       if (this.runningTarget?.displayGeometry) this.stopDesktop(monitorDisconnected);
       else if (follow && this.runningTarget) this.waitForRecovery(follow, '対象ウィンドウを表示できません。', { target: this.runningTarget });
@@ -232,8 +387,12 @@ export class ReactionController {
     if (this.session.recovery) this.tryFollowRecovery(this.session.recovery, frame, inventory.windows, freshInventory);
     if (selected && this.displayChanged(selected)) return;
     const canvas = this.desktopCanvas(frame);
-    const visible = this.enabled && selected && canvas && !selected.minimized && (isReactionDisplay(selected) || !this.settings.foregroundOnly || inventory.foreground === selected.id) && freshInventory;
-    const bounds = visible ? reactionCanvasViewport(selected, isReactionDisplay(selected)?{left:0,top:0,right:0,bottom:0}:this.settings.insets, canvas.canvasWidth, canvas.canvasHeight, this.captureRegion ?? this.settings.region) : null;
+    const drawable = this.enabled && selected && canvas && !selected.minimized && freshInventory
+      ? reactionCanvasViewport(selected, isReactionDisplay(selected)?{left:0,top:0,right:0,bottom:0}:this.settings.insets, canvas.canvasWidth, canvas.canvasHeight, this.captureRegion ?? this.settings.region) : null;
+    if (drawable && selected && this.runningTarget && !isReactionDisplay(selected)) {
+      this.runningTarget.windowSize = {width:selected.width,height:selected.height};
+    }
+    const bounds = selected && (isReactionDisplay(selected) || !this.settings.foregroundOnly || inventory.foreground === selected.id) ? drawable : null;
     this.desktop.render(bounds); this.showing = !!bounds;
     if (!bounds) this.desktop.clear();
     this.tryPublishStart();
@@ -253,42 +412,157 @@ export class ReactionController {
     this.resetDesktop(message);
     this.changed();
   }
-  pauseEditing() {
+  pauseEditing(monitorNotice?: ManualMonitorCapture) {
     const target=this.selected(),running=this.runningTarget;
-    const kind = this.session.edit?.kind ?? 'editing';
-    const resume = this.editResume ?? (this.enabled ? { generation:this.frames.generation,targetKey:this.targetKey(),targetId:running?.id??target?.id,pid:running?.pid??target?.pid,geometry:running?.displayGeometry??(target&&isReactionDisplay(target)?reactionDisplayGeometry(target):undefined),dependencies:this.dependencies ?? undefined,fingerprint:running?.fingerprint } : undefined);
+    const kind = this.session.edit?.kind === 'retry' ? 'editing' : this.session.edit?.kind ?? 'editing';
+    const frame = this.frames.latest();
+    const reference = frame && { context:frame.context, scene:frame.scene, metadata:frame.metadata };
+    const resume = this.editResume ?? (this.enabled ? {
+      reference: reference ?? undefined, generation: this.frames.generation, targetKey: this.targetKey(),
+      targetId: running?.id ?? target?.id, pid: running?.pid ?? target?.pid,
+      geometry: running?.displayGeometry ?? (target && isReactionDisplay(target) ? reactionDisplayGeometry(target) : undefined),
+      dependencies: this.dependencies ?? undefined, fingerprint: running?.fingerprint, explicitWindow: running?.explicitWindow,
+      windowSource: running?.windowSource, windowSize: running?.windowSize, selectedScenesOnly: this.session.follow?.selectedScenesOnly,
+    } : undefined);
     this.resetDesktop('PC表示を停止しました。');
     if (resume) {
+      resume.manualMonitor = monitorNotice;
       this.session.editRange(resume, kind);
-      this.message = kind === 'editing' ? '編集中です。保存・確認後にPC表示を再開します。' : '範囲を確認してPC表示を再開してください。';
+      this.message = kind === 'target' ? new EditWindowUnavailable().message : kind === 'editing' ? '編集中です。保存・確認後にPC表示を再開します。' : '範囲を確認してPC表示を再開してください。';
     }
     this.changed();
   }
   async cancelEditing(token: unknown) {
-    if (typeof token === 'string' && token === this.editToken()) await this.resumeEditedDesktop(this.epoch);
+    if (typeof token === 'string' && token === this.editToken() && this.session.edit?.waiting?.reason !== 'preparation') await this.resumeEditedDesktop(this.epoch);
+  }
+  async retryPreparation(token: unknown) {
+    const edit = this.session.edit;
+    if (token !== this.operationToken() || edit?.kind !== 'retry' || edit.waiting?.reason !== 'preparation') {
+      throw new ReactionError(409,'PC表示の状態が変わりました。現在の状態を確認してください。');
+    }
+    this.desktop.discardPendingPreparation?.();
+    const next = this.session.editRange(edit.resume,'editing');
+    next.waiting = edit.waiting;
+    next.fallback = edit.fallback;
+    next.reselected = edit.reselected;
+    next.retried = true;
+    await this.resumeEditedDesktop(this.epoch);
+  }
+  private offerPreparationRetry(edit: EditPhase, wait: Extract<EditWait,{reason:'preparation'}>) {
+    this.resetDesktop('表示準備を完了できませんでした。保存した赤枠でPC表示の準備を再試行できます。');
+    const next = this.session.editRange(edit.resume,'retry');
+    next.waiting = wait;
+    next.fallback = edit.fallback;
+    next.reselected = edit.reselected;
+    this.changed();
+  }
+  private invalidateEditedRange() {
+    if (this.settings.binding) this.settings = { ...this.settings, binding:{ ...this.settings.binding, context:'invalid' } };
+    this.frames.invalidate('OBSの配置と表示先を確認してください。');
+  }
+  private requestEditTarget(edit: EditPhase) {
+    this.resetDesktop(new EditWindowUnavailable().message);
+    this.session.editRange(edit.resume, 'target');
+    this.changed();
+  }
+  private waitForEdit(edit: EditPhase, wait: EditWait, reason?: string) {
+    const next = this.session.editRange(edit.resume, 'editing');
+    if (wait.reason !== 'preparation') {
+      next.preparationBudget = edit.preparing ? Math.max(0,edit.preparing.deadline - this.frames.monotonicNow()) : edit.preparationBudget;
+    }
+    next.reselected = edit.reselected;
+    next.fallback = edit.fallback;
+    const { targetKey, targetId, pid, windowSource } = edit.resume;
+    const evidence = windowSource?.evidence;
+    if (!next.fallback && evidence && !this.settings.binding?.fingerprint && targetKey === this.targetKey() &&
+        targetId === wait.target.id && pid === wait.target.pid) {
+      next.fallback = {fingerprint:evidence.fingerprint,pathKey:evidence.pathKey};
+    }
+    next.retried = wait.reason === 'preparation' || edit.retried;
+    next.waiting = wait;
+    this.message = wait.reason === 'preparation' ? (reason ?? 'PC表示の準備を待っています。') + ' 保存した赤枠で再試行します。' :
+      wait.reason === 'size' ? '元のウィンドウの寸法が足りません。表示できる大きさに戻るとPC表示を再開します。' :
+      wait.reason === 'restore' ? (edit.resume.captureSleep?.reduced ? '元のウィンドウとOBSキャプチャの寸法が戻るとPC表示を再開します。' :
+        '元のウィンドウの復元を待っています。復元するとPC表示を再開します。') :
+      wait.reason === 'inventory' ? 'ウィンドウ一覧の更新を待っています。元の表示先を確認して再開します。' :
+      '新しいOBS画像を待っています。映像と表示先を確認できたらPC表示を再開します。';
+    this.changed();
+  }
+  private editedTarget(pinned?: RunningTarget) {
+    const inventory = this.desktop.inventory(), age = this.inventoryAge(inventory);
+    const target = this.selected(inventory.windows);
+    if (!isReactionDisplay(this.settings.target)) {
+      if (age < 0 || age >= REACTION_WINDOW_INVENTORY_MAX_AGE_MS) throw new EditWindowUnavailable(pinned && { reason:'inventory', target:pinned });
+      if (!target || pinned && (pinned.id !== target.id || pinned.pid !== target.pid)) throw new EditWindowUnavailable();
+      if (target.minimized || this.editResume?.captureSleep?.restored === false) throw new EditWindowUnavailable({ reason:'restore', target:{id:target.id, pid:target.pid} });
+      this.session.edit?.checkSize?.(target);
+    }
+    if (!target || target.minimized || age < 0 || age >= REACTION_WINDOW_INVENTORY_MAX_AGE_MS ||
+        pinned && (pinned.id !== target.id || pinned.pid !== target.pid || pinned.displayGeometry && pinned.displayGeometry !== reactionDisplayGeometry(target))) {
+      throw new ReactionError(409,'対象が変わりました。範囲を再確認してください。');
+    }
+    return target;
   }
   private async resumeEditedDesktop(epoch: number) {
     const edit = this.session.edit;
     if (edit?.kind !== 'editing' || epoch !== this.epoch) return;
     const resume = edit.resume;
+    let pinned = edit.waiting?.target ?? (this.targetKey() === resume.targetKey && resume.targetId && resume.pid !== undefined
+      ? {id:resume.targetId, pid:resume.pid, displayGeometry:resume.geometry} : undefined);
     try {
-      const inventory=this.desktop.inventory(),selected=this.selected(),target=selected?{...selected}:undefined,age=this.inventoryAge(inventory);
       if(resume.generation!==this.frames.generation)throw new ReactionError(409,'映像が変わりました。赤枠を再確認してください。');
-      if(!target || target.minimized || age<0 || age>=REACTION_WINDOW_INVENTORY_MAX_AGE_MS)throw new ReactionError(409,'対象と最新画像を確認してください。');
-      if(this.targetKey()===resume.targetKey && (target.id!==resume.targetId || target.pid!==resume.pid || resume.geometry && reactionDisplayGeometry(target)!==resume.geometry))throw new ReactionError(409,'対象が変わりました。範囲を再確認してください。');
-      await this.session.prepareEditedRange(edit, current => this.startDesktop(false, epoch, () =>
-        current() && resume.generation === this.frames.generation && this.selected()?.id === target.id && this.selected()?.pid === target.pid &&
-        (!isReactionDisplay(target) || reactionDisplayGeometry(this.selected()!) === reactionDisplayGeometry(target))),
-      () => new ReactionError(409, 'PC表示の再開が時間切れになりました。範囲を確認してください。'));
+      const target = this.editedTarget(pinned);
+      pinned ??= { id:target.id, pid:target.pid, displayGeometry:isReactionDisplay(target) ? reactionDisplayGeometry(target) : undefined };
+      if (!this.frames.latest()) { this.waitForEdit(edit, {reason:'image',target:pinned}); return; }
+      delete edit.waiting;
+      await this.session.prepareEditedRange(edit, pinned, current => this.startDesktop(false, epoch, () =>
+        current() && resume.generation === this.frames.generation && !!this.editedTarget(pinned)),
+      () => new EditPreparationUnavailable('PC表示の準備が時間切れになりました。'));
     } catch(error) {
       if (this.closed || epoch !== this.epoch || this.session.edit !== edit) return;
+      let windowIssue = error instanceof EditWindowUnavailable ? error : undefined;
+      if (!windowIssue && pinned && edit.preparationBudget !== 0 && resume.generation === this.frames.generation) {
+        try { this.editedTarget(pinned); }
+        catch (targetError) { if (targetError instanceof EditWindowUnavailable) windowIssue = targetError; }
+      }
+      if (windowIssue) {
+        if (!windowIssue.wait) { this.requestEditTarget(edit); return; }
+        if (edit.preparationBudget !== 0) { this.waitForEdit(edit, windowIssue.wait); return; }
+      }
+      if (resume.manualMonitor) {
+        const selected = this.selected();
+        if (selected && this.displayChanged(selected)) return;
+        if (error instanceof ReactionMonitorSizeError) {
+          this.invalidateMonitorDisplay(resume.manualMonitor);
+          return;
+        }
+      }
+      if (error instanceof EditImageExpired && pinned && edit.preparationBudget !== 0 && resume.generation === this.frames.generation) {
+        this.waitForEdit(edit, {reason:'image',target:pinned});
+        if (this.frames.latest()) void this.resumeEditedDesktop(epoch);
+        return;
+      }
+      if (pinned && resume.generation === this.frames.generation &&
+          (error instanceof EditPreparationUnavailable || error instanceof ReactionRangeError && error.recovery?.kind === 'read')) {
+        const now = this.frames.monotonicNow();
+        const deadline = now + 16_000;
+        const wait: EditWait = {reason:'preparation',target:pinned,notBefore:now+500,deadline,ready:() =>
+          edit.workFinishedAt !== undefined && edit.workFinishedAt <= deadline};
+        if (edit.retried) this.offerPreparationRetry(edit,wait);
+        else this.waitForEdit(edit,wait,error.message);
+        return;
+      }
+      if (resume.noticeRevision) {
+        this.invalidateEditedRange();
+        return;
+      }
       this.session.editRange(resume, 'confirmation');
       this.message = `設定は保存されています。${error instanceof Error ? error.message : '範囲を確認してください。'}`;
       this.changed();
     }
   }
   private wantsPublishStart() {
-    return this.settings.autoStartOnPublish && !this.enabled && !this.session.follow && !this.publishStart && !this.initialObsWait;
+    return this.settings.autoStartOnPublish && (!this.session.edit || this.session.edit.kind === 'confirmation') && !this.enabled && !this.session.follow && !this.publishStart && !this.initialObsWait;
   }
   private observeObsConnection() {
     try {
@@ -458,11 +732,24 @@ export class ReactionController {
       this.stopDesktop(`${this.online ? '公開中ですが、' : ''}PC表示は開始していません。${message}`);
       return;
     }
+    if (follow.manualMonitor && !Object.values(evidence).some(Boolean)) {
+      this.requireManualConfirmation(message);
+      return;
+    }
     this.waitForRecovery(follow, message, evidence);
+  }
+  private requireManualConfirmation(message: string) {
+    this.resetDesktop(message);
+    this.session.editRange({ generation:this.frames.generation, targetKey:this.targetKey() }, 'confirmation');
+    this.changed();
   }
   private pauseForObs(message: string) {
     if (this.initialObsWait || this.initialObsPublicationEpoch === this.epoch) return;
     const follow = this.session.follow;
+    if (follow?.manualMonitor && (follow.manualMonitor.context !== this.program?.context || follow.manualMonitor.scene !== this.program.scene)) {
+      this.requireManualConfirmation('本番シーンが変わりました。赤枠を確認してください。');
+      return;
+    }
     const recovery = this.session.recovery;
     if (recovery) {
       if (recovery.wait.revision !== this.programRevision) this.resumeFollow(recovery.follow);
@@ -470,6 +757,7 @@ export class ReactionController {
     }
     const target=this.selected();
     const editResume: EditResume | undefined = this.editResume ?? (this.enabled && !this.settings.binding?.fingerprint ? {generation:this.frames.generation,targetKey:this.targetKey(),targetId:target?.id,pid:target?.pid} : undefined);
+    if (editResume) delete editResume.manualMonitor;
     const pending = this.publishStart;
     const resume = !!follow || !!pending?.automaticRange;
     const needsOnline = pending?.needsOnline ?? false;
@@ -487,6 +775,9 @@ export class ReactionController {
     const { epoch, monitor } = operation;
     const frame = this.frames.latest();
     if (!frame) throw new ReactionError(409, '最新画像を待ってください。');
+    if (this.session.follow?.selectedScenesOnly && !this.scenePreference(frame)) {
+      throw new ReactionRangeError('このシーンの基準キャプチャが未指定です。登録済みのシーンに戻るとPC表示を再開します。');
+    }
     const controller = new AbortController(), read = this.read();
     this.auto = controller; this.autoBusy = true;
     try {
@@ -520,8 +811,13 @@ export class ReactionController {
       return { range: result, valid };
     } finally { if (this.auto === controller) { this.auto = undefined; this.autoBusy = false; } }
   }
-  private saveAutomaticRange({ target, region, binding }: AutomaticRange, valid: () => boolean, prepared: PreparedSave) {
-    return this.commit(current => ({ ...current, target: { title: target.title, className: target.className, processName: target.processName }, region, binding }), valid, false, prepared);
+  private saveAutomaticRange({ target, region, binding }: AutomaticRange, valid: () => boolean, prepared: PreparedSave, preference?: ReactionCapturePreference) {
+    return this.commit(current => {
+      const next = { ...current, target:{ title:target.title, className:target.className, processName:target.processName }, region, binding };
+      if (binding.fingerprint) delete next.manualTargetScene;
+      if (preference) next.capturePreferences = [...(current.capturePreferences ?? []).filter(p => p.sceneKey !== preference.sceneKey), preference];
+      return next;
+    }, valid, false, prepared);
   }
   async publishAtStartup(publication: Pick<ReactionPublication, 'start'>): Promise<void> {
     if (this.startupAttempted) return;
@@ -557,16 +853,20 @@ export class ReactionController {
     const now = this.frames.monotonicNow();
     if (now >= operation.deadline) { this.expireStart(operation); return; }
     const fail = (message: string) => this.finishStart(operation, message);
-    if (!operation.automaticRange && !this.settings.target) { fail('対象ウィンドウを設定してください。'); return; }
-    if (!operation.automaticRange && (!this.settings.binding || this.settings.binding.context === 'invalid')) { fail('範囲の再確認が必要です。赤枠を確認してPC表示を手動開始してください。'); return; }
+    const frame = operation.needsOnline ? this.frames.latestPublic() : this.frames.latest();
+    if (!operation.automaticRange && frame && this.scenePreference(frame)?.manualRange) operation.automaticRange = true;
+    const awaitingScene = !frame && this.settings.capturePreferences?.some(p => p.manualRange);
+    if (!awaitingScene && !operation.automaticRange && !this.settings.target) { fail('対象ウィンドウを設定してください。'); return; }
+    if (!awaitingScene && !operation.automaticRange && (!this.settings.binding || this.settings.binding.context === 'invalid')) { fail('範囲の再確認が必要です。赤枠を確認してPC表示を手動開始してください。'); return; }
     const inventory = this.desktop.inventory();
     const age = this.inventoryAge(inventory);
     const fresh = age >= 0 && age < REACTION_WINDOW_INVENTORY_MAX_AGE_MS;
-    if (fresh && operation.monitor && !findMonitor(inventory.windows, operation.monitor)) {
+    const preference = operation.automaticRange && frame && this.scenePreference(frame);
+    if (preference && !this.session.follow?.manualMonitor) operation.monitor = preference.window ? undefined : { id:`display:${preference.monitor}` };
+    if (!awaitingScene && fresh && operation.monitor && !findMonitor(inventory.windows, operation.monitor)) {
       this.finishStart(operation, monitorDisconnected, true);
       return;
     }
-    const frame = operation.needsOnline ? this.frames.latestPublic() : this.frames.latest();
     const imageAt = frame && frame.observedAt > operation.waitUntil ? this.frames.latestAt(operation.waitUntil, operation.needsOnline)?.observedAt ?? frame.observedAt : frame?.observedAt;
     const haveInputs = frame && fresh && (operation.automaticRange || this.selected());
     if (!haveInputs || !this.session.canBeginRange(operation, frame.metadata.generation, imageAt ?? frame.observedAt, inventory.observedMonotonicAt ?? now - age)) {
@@ -616,7 +916,7 @@ export class ReactionController {
     const displayValid=()=>!monitorGeometry || this.desktop.inventory().windows.some(w=>w.id===target?.id && reactionDisplayGeometry(w)===monitorGeometry);
     let binding = this.settings.binding;
     let confirmation: ObsVisualReader | undefined;
-    const automaticRange = !this.settings.target || !!binding?.fingerprint;
+    const automaticRange = !this.settings.target || !!binding?.fingerprint || !!(frame && this.scenePreference(frame)?.manualRange);
     try {
       if (enabled && !automaticRange) {
         if (target && this.displayChanged(target)) throw new ReactionError(409,'モニターの範囲を再確認してください。');
@@ -641,8 +941,8 @@ export class ReactionController {
     const work = this.saving.then(async () => {
       if (!this.isAvailable()) throw new ReactionError(503, 'リアクションを利用できません。');
       if (!valid()) throw new ReactionError(409, '操作が取り消されました。');
-      // A full desktop candidate retains the latest independent publication preferences.
-      const resolve = () => structuredClone(typeof candidate === 'function' ? candidate(this.settings) : { ...candidate, publishOnStartup: this.settings.publishOnStartup, preview: this.settings.preview });
+      // Full desktop candidates retain the latest independent preferences.
+      const resolve = () => structuredClone(typeof candidate === 'function' ? candidate(this.settings) : { ...candidate, publishOnStartup: this.settings.publishOnStartup, preview: this.settings.preview, sizePercent: this.settings.sizePercent });
       let saved = resolve();
       let written = false, guarded = false;
       try {
@@ -706,24 +1006,215 @@ export class ReactionController {
       throw error instanceof ReactionError ? error : new ReactionError(409, lookup.signal.aborted ? 'ライブ検索を取り消しました。' : error instanceof Error ? error.message : 'ライブ配信を確認できません。');
     } finally { if (this.previewLookup === lookup) this.previewLookup = undefined; }
   }
-  async update(value: unknown) {
-    this.pauseEditing(); const epoch=this.epoch;
+  async configureSize(value: unknown): Promise<void> {
+    if (!validReactionSizePercent(value)) throw new ReactionError(400, '大きさは25〜200%の整数で指定してください。');
+    const sizePercent = { ...value };
+    await this.commit(current => ({ ...current, sizePercent }));
+  }
+  async update(value: unknown, scope?: { generation: number; operationToken: string; rangeEdited: boolean }) {
+    const changed = () => new ReactionError(409, '編集元の映像または基準が変わりました。最新画像で赤枠を確認してください。');
+    if (scope && (scope.generation !== this.frames.generation || scope.operationToken !== this.operationToken())) throw changed();
     if (!validReactionSettings(value)) throw new ReactionError(400, '対象・範囲・余白を確認してください。');
     if (value.autoStartOnPublish !== this.settings.autoStartOnPublish) throw new ReactionError(409, '自動開始の設定を再取得してから保存してください。');
     if (value.publishOnStartup !== this.settings.publishOnStartup) throw new ReactionError(409, '起動時公開の設定を再取得してから保存してください。');
-    await this.commit(current => ({ ...value, binding: current.binding?.fingerprint && current.binding.context!=='invalid' && this.targetKey(current.target)===this.targetKey(value.target) && (['x','y','width','height'] as const).every(key=>current.region[key]===value.region[key]) ? current.binding : null, autoStartOnPublish: current.autoStartOnPublish, publishOnStartup: current.publishOnStartup, preview: current.preview }));
+    const editing = this.session.edit;
+    const anchor = editing?.kind === 'editing' && editing.resume.generation === this.frames.generation ? editing.resume.reference : undefined;
+    const frame = this.frames.latest() ?? anchor;
+    const rangeEdited = scope?.rangeEdited ?? !isDeepStrictEqual(value.region, this.settings.region);
+    const sceneKey = frame && captureSceneKey(frame.context);
+    const preference = this.settings.capturePreferences?.find(p => p.sceneKey === sceneKey);
+    if (scope && (!frame && rangeEdited || !isDeepStrictEqual(preference, value.capturePreferences?.find(p => p.sceneKey === sceneKey)))) throw changed();
+    const matchingTarget = value.target && (preference?.window ? sameWindowHint(value.target, preference.window) : isReactionDisplay(value.target) && value.target.title === preference?.monitor);
+    const targetChanged = this.targetKey(this.managementTarget(this.previewPreference(frame))) !== this.targetKey(value.target);
+    if (!scope && preference && (rangeEdited && matchingTarget || targetChanged)) throw changed();
+    this.pauseEditing();
+    if (targetChanged && this.editResume) delete this.editResume.captureSleep;
+    const epoch = this.epoch;
+    const currentFrame = () => {
+      if (!frame || frame.metadata.generation !== this.frames.generation) return false;
+      const origin = this.session.edit?.kind === 'editing' ? this.editResume?.reference : undefined;
+      return !!this.frames.get(frame.metadata.id) || origin?.context === frame.context && origin.scene === frame.scene && origin.metadata.generation === frame.metadata.generation;
+    };
+    const desktopSettings = (current: ReactionSettings): ReactionSettings => {
+      const next = { ...current, target:value.target, region:scope && !rangeEdited ? current.region : value.region,
+        insets:value.insets, foregroundOnly:value.foregroundOnly,
+        binding:current.binding?.fingerprint && current.binding.context !== 'invalid' && this.targetKey(current.target) === this.targetKey(value.target) &&
+          (!rangeEdited || isDeepStrictEqual(current.region, value.region)) ? current.binding : null };
+      if (targetChanged) {
+        if (preference && value.target && !matchingTarget) next.manualTargetScene = preference.sceneKey;
+        else delete next.manualTargetScene;
+      }
+      return next;
+    };
+    if (rangeEdited && frame && preference && matchingTarget) {
+      const edit = this.session.edit;
+      const pin = edit?.kind === 'editing' && preference.window && !targetChanged && edit.resume.targetId && edit.resume.pid !== undefined
+        ? { id:edit.resume.targetId, pid:edit.resume.pid } : undefined;
+      const freshInventory = () => {
+        const inventory = this.desktop.inventory(), age = this.inventoryAge(inventory);
+        if (age >= 0 && age < REACTION_WINDOW_INVENTORY_MAX_AGE_MS) return inventory;
+        if (!pin) throw changed();
+        throw new EditWindowUnavailable({reason:'inventory',target:pin});
+      };
+      const checkCaptureReady = () => {
+        if (epoch === this.epoch && pin && edit?.resume.captureSleep?.restored === false) throw new EditWindowUnavailable({reason:'restore',target:pin});
+      };
+      const readCapture = async <T>(request: () => Promise<T>) => {
+        try { return await request(); }
+        catch (error) {
+          if (error instanceof ReactionEmptyCaptureError && pin && edit && this.session.edit === edit) {
+            this.observeWindowCaptureSize(edit,error.observation);
+          }
+          checkCaptureReady();
+          throw error;
+        }
+      };
+      const saveCalibration = async () => {
+        const windows = structuredClone(freshInventory().windows);
+        checkCaptureReady();
+        const target = this.captureTarget(preference, windows);
+        if (pin && (!target || target.id !== pin.id || target.pid !== pin.pid)) {
+          if (edit && this.session.edit === edit) this.requestEditTarget(edit);
+          throw changed();
+        }
+        if (!target || target.minimized && !pin) throw changed();
+        const signal = new AbortController().signal;
+        const range = await readCapture(() => this.detectRange(this.read(), target, windows, frame, signal, false, undefined, preference));
+        if (pin) this.checkEditedCapture(edit,range);
+        const original = this.session.edit?.kind === 'editing' ? this.editResume : undefined;
+        if (epoch === this.epoch && original?.generation === this.frames.generation && original.fingerprint &&
+            original.targetKey === this.targetKey(value.target) && (original.noticeRevision || original.captureSleep || !this.frames.get(frame.metadata.id)) &&
+            range.binding.fingerprint !== original.fingerprint) {
+          this.invalidateEditedRange();
+          throw changed();
+        }
+        if (isReactionDisplay(target) && !containsRegion(range.region, value.region)) throw new ReactionError(409, '赤枠を画面キャプチャの表示範囲内に指定してください。');
+        const manualRange = { region:value.region, layout:range.layout, sourceRegion:relativeReactionRange(value.region, range.captureRegion) };
+        const visible = projectReactionRange(manualRange, range)?.visible;
+        if (!visible) throw new ReactionError(409, '赤枠がクロップ範囲外です。見えている部分に指定してください。');
+        const expected = windowSignature(windows, range.windowClasses);
+        const valid = () => {
+          if (epoch !== this.epoch || this.closed || !currentFrame()) return false;
+          checkCaptureReady();
+          const latest = freshInventory();
+          return windowSignature(latest.windows, range.windowClasses) === expected && isDeepStrictEqual(this.settings.capturePreferences?.find(p => p.sceneKey === sceneKey), preference);
+        };
+        await this.commit(current => ({ ...desktopSettings(current), binding:range.binding, region:visible,
+          capturePreferences:current.capturePreferences?.map(p => p.sceneKey === sceneKey ? { ...p, manualRange } : p) }),
+        valid, false, { verify:() => readCapture(() => this.verifyCandidate(this.read(), frame, range, target, signal, undefined, preference, pin ? edit : undefined)), activate:() => {} });
+      };
+      for (;;) {
+        if (epoch !== this.epoch || this.closed || !currentFrame()) throw changed();
+        try { await saveCalibration(); break; }
+        catch (error) {
+          if (!(error instanceof EditWindowUnavailable) || !error.wait || !this.isAvailable()) throw error;
+          this.message = error.wait.reason === 'restore' ? '元のウィンドウとOBS映像の復元を待っています。復元後に赤枠を保存します。' :
+            'ウィンドウ一覧の更新を待っています。元の表示先を確認して赤枠を保存します。';
+          await new Promise<void>(resolve => setTimeout(resolve,250));
+        }
+      }
+    } else {
+      await this.commit(desktopSettings, scope && (rangeEdited || targetChanged)
+        ? () => epoch === this.epoch && (!frame || currentFrame()) : undefined);
+    }
     this.monitorConfirmation=null;
     await this.resumeEditedDesktop(epoch);
   }
-  async detect(targetId: unknown) {
+  async reselectEditTarget(key: string, generation: number) {
+    const edit = this.session.edit, frame = this.frames.latest(), epoch = this.epoch;
+    const stale = () => new ReactionError(409, '表示条件が変わりました。最新の一覧からウィンドウを選び直してください。');
+    if (edit?.kind !== 'target' || !frame || frame.metadata.generation !== generation || edit.resume.generation !== generation) throw stale();
+    const currentTarget = () => {
+      const inventory = this.desktop.inventory(), age = this.inventoryAge(inventory);
+      return age >= 0 && age < REACTION_WINDOW_INVENTORY_MAX_AGE_MS
+        ? inventory.windows.find(w => !isReactionDisplay(w) && reactionWindowChoiceKey(w) === key) : undefined;
+    };
+    const target = currentTarget();
+    if (!target) throw stale();
+    const {id,pid} = target;
+    const hint = {title:target.title, processName:target.processName, className:target.className};
+    const sceneKey = captureSceneKey(frame.context);
+    const preference = this.settings.capturePreferences?.find(p => p.sceneKey === sceneKey);
+    const registered = preference?.window && sameWindowHint(target, preference.window);
+    const ambiguous = () => this.desktop.inventory().windows.filter(w => sameWindowHint(w, hint)).length > 1;
+    const read = this.read();
+    const valid = () => {
+      const current = currentTarget();
+      return this.session.edit === edit && !!this.frames.get(frame.metadata.id) && read.valid() && !!current && sameWindowHint(current, hint);
+    };
+    const verify = async () => {
+      const program = await this.readProgram(read);
+      if (!valid() || program?.context !== frame.context || program.scene !== frame.scene) throw stale();
+    };
+    await verify();
+    await this.commit(current => {
+      const next = {...current,target:hint,binding:null};
+      if (preference && !registered) next.manualTargetScene = sceneKey;
+      else delete next.manualTargetScene;
+      if (registered && ambiguous()) next.capturePreferences = current.capturePreferences?.map(p => p.sceneKey === sceneKey ? {...preference,instanceOnly:true} : p);
+      return next;
+    },valid,false,{verify,activate:() => {
+      if (registered) this.chosenWindows.set(sceneKey,{id,pid,hint:target,ambiguous:ambiguous()});
+      const resume = {
+        generation, reference: { context: frame.context, scene: frame.scene, metadata: frame.metadata },
+        targetKey: this.targetKey(hint), targetId: id, pid, explicitWindow: true, selectedScenesOnly: edit.resume.selectedScenesOnly,
+      };
+      this.session.editRange(resume, 'editing').reselected = true;
+    }});
+    await this.resumeEditedDesktop(epoch);
+  }
+  async chooseCapture(sceneKey: unknown, key: unknown, generation: unknown) {
+    const frame = this.frames.latest(), list = this.captureList;
+    if (!frame || !list || generation !== this.frames.generation || list.generation !== generation ||
+        sceneKey !== list.choices.sceneKey || sceneKey !== captureSceneKey(frame.context)) throw new ReactionError(409, '本番シーンが変わりました。基準を選び直してください。');
+    if (key === null) {
+      if (!this.settings.capturePreferences?.some(p => p.sceneKey === sceneKey)) throw new ReactionError(409, '基準の指定は解除されています。');
+      const follow = this.session.follow;
+      this.pauseEditing();
+      const epoch = this.epoch;
+      const currentScene = async () => {
+        const read = this.read(), program = await this.readProgram(read);
+        if (!read.valid() || program?.context !== frame.context || program.scene !== frame.scene) throw new ReactionError(409, '本番シーンが変わりました。基準を選び直してください。');
+      };
+      try {
+        await currentScene();
+        await this.commit(current => {
+          const next = { ...current, capturePreferences:current.capturePreferences?.filter(p => p.sceneKey !== sceneKey) };
+          if (next.manualTargetScene === sceneKey) delete next.manualTargetScene;
+          return next;
+        }, () => epoch === this.epoch && !!this.frames.get(frame.metadata.id), false, { verify:currentScene, activate:() => {} });
+        this.chosenWindows.delete(list.choices.sceneKey);
+        delete list.choices.selectedKey;
+      } finally {
+        if (follow && this.epoch === epoch && this.isAvailable()) this.resumeFollow(follow);
+        else await this.resumeEditedDesktop(epoch);
+      }
+      return;
+    }
+    const option = list.choices.options.find(choice => choice.key === key);
+    const target = this.desktop.inventory().windows.find(w => w.id === option?.targetId);
+    if (!option || !target) throw new ReactionError(409, '基準のキャプチャと表示先を選び直してください。');
+    const common = { sceneKey:list.choices.sceneKey, key:option.pathKey ?? option.key, label:(option.sourceLabel ?? option.label).slice(0,1024) };
+    if (option.pathKey && option.input && captureWindowOptionKey(option.pathKey, option.input, target) === option.key) {
+      const { title, processName, className } = target;
+      const duplicates = this.desktop.inventory().windows.filter(w => sameWindowHint(w, target)).length > 1;
+      await this.detect(target.id, { ...common, input:option.input, window:{ title, processName, className }, ...(duplicates && { instanceOnly:true }) });
+    } else if (!option.pathKey && isReactionDisplay(target)) {
+      await this.detect(target.id, { ...common, monitor:target.title });
+    } else throw new ReactionError(409, '対象ウィンドウが変わりました。基準を選び直してください。');
+  }
+  async detect(targetId: unknown, preference?: ReactionCapturePreference) {
     if (this.autoBusy) throw new ReactionError(409, '判定の完了を待ってください。');
     const windows = structuredClone(this.desktop.inventory().windows);
     const target = windows.find(w => w.id === targetId), frame = this.frames.latest();
     if (!target || !frame) throw new ReactionError(409, '対象と最新画像を確認してください。');
+    const previous = this.runningTarget;
+    const previousEdit = this.session.edit;
+    const follow = preference && this.session.follow;
     this.pauseEditing(); const epoch = this.epoch; const controller = new AbortController(); this.auto = controller; this.autoBusy = true;
     const geometry = isReactionDisplay(target) ? reactionDisplayGeometry(target) : null;
     try {
-      const result = await this.detectRange(this.read(), target, windows, frame, controller.signal);
+      const result = await this.detectRange(this.read(), target, windows, frame, controller.signal, false, undefined, preference);
       const expected = windowSignature(windows, result.windowClasses);
       const valid = () => {
         const current = this.desktop.inventory().windows;
@@ -736,46 +1227,82 @@ export class ReactionController {
       this.dependencies = result.dependencies;
       let activated = false;
       try {
+        const automaticPreference = preference ?? (result.preference?.manualRange ? { ...result.preference } : undefined);
+        if (automaticPreference) delete automaticPreference.manualRange;
         await this.saveAutomaticRange(result, valid, {
-          verify: async () => { await this.verifyCandidate(this.read(), frame, result, target, controller.signal); },
+          verify: async () => { await this.verifyCandidate(this.read(), frame, result, target, controller.signal, undefined, preference); },
           activate: () => {
+            if (preference?.window) this.chosenWindows.set(preference.sceneKey, { id:target.id, pid:target.pid, hint:target, ambiguous:!!preference.instanceOnly });
+            if (preference?.monitor) this.chosenWindows.delete(preference.sceneKey);
+            if (preference && this.captureList?.choices.sceneKey === preference.sceneKey) {
+              this.captureList.choices.selectedKey = preference.window ? captureWindowOptionKey(preference.key, preference.input, target) : preference.key;
+            }
             this.confirmDisplay(target);
             this.message = '赤枠を確認してPC表示を開始してください。';
             activated = true;
           },
-        });
+        }, automaticPreference);
       } finally {
         if (!activated && this.dependencies === result.dependencies) this.dependencies = previousDependencies;
       }
     } catch (error) {
-      if (epoch === this.epoch && this.editResume) {
-        this.session.editRange(this.editResume, 'confirmation');
-        this.message = '自動判定できませんでした。範囲を確認してPC表示を再開してください。';
-        this.changed();
+      if (this.auto === controller) { this.auto = undefined; this.autoBusy = false; }
+      const edit = this.session.edit;
+      if (epoch === this.epoch && this.isAvailable() && edit?.kind === 'editing' && previous) {
+        const evidence = previous.windowSource?.evidence;
+        const fingerprint = previous.fingerprint ?? evidence?.fingerprint;
+        if (fingerprint) {
+          edit.fallback = {fingerprint,pathKey:edit.resume.dependencies?.pathKey ?? evidence?.pathKey};
+          await this.resumeEditedDesktop(epoch);
+        } else {
+          this.session.editRange(edit.resume,'confirmation');
+          this.message = '直前のキャプチャを確認できません。範囲を確認してください。';
+          this.changed();
+        }
+      } else if (epoch === this.epoch && follow && this.isAvailable()) this.resumeFollow(follow);
+      else if (epoch === this.epoch && previousEdit && edit && this.isAvailable()) {
+        if (previousEdit.kind === 'retry' && previousEdit.waiting?.reason === 'preparation') {
+          this.offerPreparationRetry(previousEdit,previousEdit.waiting);
+        } else if (previousEdit.kind === 'editing' && previousEdit.waiting) {
+          this.waitForEdit(previousEdit,previousEdit.waiting);
+        } else {
+          this.session.editRange(edit.resume,previousEdit.kind === 'target' ? 'target' : 'confirmation');
+          this.message = '自動判定できませんでした。表示先と範囲を確認してください。';
+          this.changed();
+        }
       }
       throw error;
     } finally { if (this.auto === controller) { this.auto = undefined; this.autoBusy = false; } }
-    await this.resumeEditedDesktop(epoch);
+    if (follow && this.epoch === epoch) this.resumeFollow(follow);
+    else await this.resumeEditedDesktop(epoch);
   }
-  private async verifyCandidate(read: ObsVisualReader, frame: StoredReactionFrame, candidate: AutomaticRange,
-    target: ReactionWindow | null, signal: AbortSignal, start?: AutomaticStart) {
+  private async verifyCandidate(read: ObsVisualReader, frame: ReactionFrameReference, candidate: AutomaticRange,
+    target: ReactionWindow | null, signal: AbortSignal, start?: AutomaticStart, preference?: ReactionCapturePreference, edit?: EditPhase) {
     const windows = structuredClone(this.desktop.inventory().windows);
-    const fresh = await this.detectRange(read, target, windows, frame, signal, false, start);
-    if (fresh.binding.fingerprint !== candidate.binding.fingerprint || fresh.target.id !== candidate.target.id || fresh.target.pid !== candidate.target.pid) {
+    const fresh = await this.detectRange(read, target, windows, frame, signal, false, start, preference);
+    this.checkEditedCapture(edit,fresh);
+    if (fresh.layout !== candidate.layout || fresh.binding.fingerprint !== candidate.binding.fingerprint || fresh.target.id !== candidate.target.id || fresh.target.pid !== candidate.target.pid) {
       throw new ReactionRangeError('OBSの対応範囲が変わりました。最新画像と範囲を確認してください。', true);
     }
     if (windowSignature(this.desktop.inventory().windows, fresh.windowClasses) !== windowSignature(windows, fresh.windowClasses)) {
       throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
     }
   }
-  async startDesktop(automatic = false, epoch = this.epoch, resumeValid: () => boolean = () => true, candidate?: AutomaticRange) {
+  async startDesktop(automatic = false, epoch = this.epoch, resumeValid?: () => boolean, candidate?: AutomaticRange) {
+    if (this.session.edit?.kind === 'retry') throw new ReactionError(409,'PC表示の準備を再試行してください。');
+    if (!automatic && !resumeValid && this.session.edit?.kind === 'editing') throw new ReactionError(409, '編集の保存または取消を待ってください。');
+    if (this.session.edit?.kind === 'target') throw new ReactionError(409, 'PC表示のウィンドウを選び直してください。');
     if (!automatic && (this.initialObsWait || this.initialObsPublicationEpoch === this.epoch || this.publishStart || this.session.recovery)) { this.stopDesktop(); epoch = this.epoch; }
     if (this.autoBusy) throw new ReactionError(409, '自動判定の完了を待ってください。');
     const start = automatic && this.publishStart?.epoch === epoch ? this.publishStart : undefined;
+    const resumingEdit = !automatic && this.session.edit?.kind === 'editing';
     const contextChanged = () => new ReactionRangeError('OBSの構成と接続を再確認しています。', true);
     const valid = (read?: ObsVisualReader, frame?: StoredReactionFrame) => {
       if (this.closed || epoch !== this.epoch || start && !this.session.current(start)) return false;
-      if (!resumeValid() || read?.valid() === false || frame && !this.frames.get(frame.metadata.id)) {
+      const current = resumeValid?.() ?? true;
+      const lostImage = frame && !this.frames.get(frame.metadata.id);
+      if (current && resumingEdit && lostImage && frame.metadata.generation === this.frames.generation) throw new EditImageExpired();
+      if (!current || read?.valid() === false || lostImage) {
         if (candidate) throw contextChanged();
         return false;
       }
@@ -783,21 +1310,41 @@ export class ReactionController {
     };
     await this.session.awaitWork(this.saving, start, 'saving');
     if (!valid()) throw new ReactionError(409, '開始を取り消しました。');
+    const frame = this.frames.latest();
+    if (!frame) throw resumingEdit ? new EditImageExpired() : new ReactionError(409, '対象と最新画像を確認してください。');
+    const edit = resumingEdit ? this.session.edit : undefined;
+    const canReopenRead = resumingEdit || automatic && !candidate;
+    const openRead = (): ObsVisualReader => {
+      if (!edit) return this.read();
+      const unavailable = () => new EditPreparationUnavailable('OBSの応答を待っています。');
+      try {
+        const source = this.read();
+        return { valid:() => source.valid(), request:async (type,data) => {
+          try { return await source.request(type,data); } catch { throw unavailable(); }
+        }};
+      } catch { throw unavailable(); }
+    };
+    let read = openRead();
+    const scenePreference = this.scenePreference(frame);
+    const reselected = this.session.edit?.reselected;
+    if (!candidate && !automatic && (!resumingEdit || reselected) && scenePreference && (this.settings.binding?.fingerprint || scenePreference.manualRange || reselected && scenePreference.window)) {
+      candidate = await this.detectRange(read, null, structuredClone(this.desktop.inventory().windows), frame, new AbortController().signal);
+      if (!valid(read, frame)) throw contextChanged();
+    }
     const currentCandidate = () => candidate && this.desktop.inventory().windows.find(w => w.id === candidate.target.id && w.pid === candidate.target.pid);
     const target = candidate ? currentCandidate() : this.selected();
-    const frame = this.frames.latest();
-    if (!target || !frame) throw new ReactionError(409, '対象と最新画像を確認してください。');
-    const resumingEdit = !automatic && this.session.edit?.kind === 'editing';
-    const canReopenRead = resumingEdit || automatic && !candidate;
+    if (!target) throw new ReactionError(409, '対象と最新画像を確認してください。');
     if (this.displayChanged(target)) throw new ReactionError(409,'モニターの範囲を再確認してください。');
-    let read = this.read();
     const withCurrentRead = async <T>(verify: () => Promise<T>): Promise<T> => {
       for (;;) {
-        if (canReopenRead && !read.valid() && valid(undefined, frame)) read = this.read();
-        try { return await verify(); }
-        catch (error) {
-          // The edit token also checks the original preparation deadline.
-          if (!canReopenRead || read.valid() || !valid(undefined, frame)) throw error;
+        if (canReopenRead && !read.valid() && valid(undefined, frame)) read = openRead();
+        const notice = this.editResume?.noticeRevision;
+        try {
+          const result = await verify();
+          if (!resumingEdit || notice === this.editResume?.noticeRevision) return result;
+          if (!valid(undefined, frame)) throw contextChanged();
+        } catch (error) {
+          if (!canReopenRead || !valid(undefined, frame) || read.valid() && notice === this.editResume?.noticeRevision) throw error;
         }
       }
     };
@@ -808,50 +1355,93 @@ export class ReactionController {
     const displayValid = () => !displayGeometry || this.desktop.inventory().windows.some(w=>w.id===target.id && reactionDisplayGeometry(w)===displayGeometry);
     let startWindowsValid = displayValid;
     let verifiedFingerprint: string | null = null;
-    let captureRegion = candidate?.region ?? this.settings.region, dependencies: ReactionDependencies | null = null, monitorBinding: ReactionSettings['binding'] = null;
+    let visibleRegion = candidate?.region ?? this.settings.region;
+    let calibrated = false;
+    const recoveringMonitor = start && this.session.follow?.manualMonitor;
+    let manualMonitor = recoveringMonitor ?? (resumingEdit ? this.editResume?.manualMonitor : undefined);
+    let upgradedPreference: ReactionCapturePreference | undefined;
+    let captureRegion = visibleRegion, dependencies: ReactionDependencies | null = null, monitorBinding: ReactionSettings['binding'] = null;
     let rangeRecovery = candidate?.recovery;
     if (binding?.fingerprint || isReactionDisplay(target)) {
       const windows = structuredClone(this.desktop.inventory().windows);
       const monitor = this.publishStart?.monitor;
       const pinned = monitor?.id === target.id && monitor.context === undefined;
       const fresh = await withCurrentRead(() => this.detectRange(read, automatic && binding?.fingerprint && !pinned ? null : target,
-        windows, frame, new AbortController().signal, isReactionDisplay(target) && !binding?.fingerprint, start));
+        windows, frame, new AbortController().signal, isReactionDisplay(target) && !binding?.fingerprint, start, undefined, edit?.fallback?.pathKey));
+      this.checkEditedCapture(edit,fresh);
       verifiedFingerprint = fresh.binding.fingerprint;
       const peers = (all: ReactionWindow[]) => JSON.stringify(all.filter(w => fresh.windowClasses.some(c => c.processName === w.processName.toLowerCase() && c.className === w.className)).map(w => [w.id,w.pid,w.title,w.minimized,...(isReactionDisplay(w)?[reactionDisplayGeometry(w)]:[])]).sort());
       const expected = peers(windows);
       startWindowsValid = () => displayValid() && peers(this.desktop.inventory().windows) === expected;
       if (fresh.target.id !== target.id || fresh.target.pid !== target.pid || binding?.fingerprint && (fresh.binding.fingerprint !== binding.fingerprint || fresh.binding.input !== binding.input || fresh.binding.item !== binding.item) || !binding?.fingerprint && binding?.input && fresh.binding.input!==binding.input) throw new ReactionError(409, 'OBSソースが変わりました。自動判定をやり直してください。');
-      if(isReactionDisplay(target) && !binding?.fingerprint){
-        const r=this.settings.region,v=fresh.region;
-        if(r.x<v.x-1e-6 || r.y<v.y-1e-6 || r.x+r.width>v.x+v.width+1e-6 || r.y+r.height>v.y+v.height+1e-6)throw new ReactionError(409,'赤枠を画面キャプチャの表示範囲内に指定してください。');
-        monitorBinding={...fresh.binding,fingerprint:null};
+      const saved = binding?.fingerprint && fresh.preference?.manualRange;
+      captureRegion = fresh.captureRegion;
+      if (saved) {
+        const projected = projectReactionRange(saved, fresh);
+        if (!projected || !saved.sourceRegion && isReactionDisplay(target) && !containsRegion(fresh.region, saved.region)) {
+          throw new ReactionRangeError('基準キャプチャの配置が変わりました。元の配置に戻すか、赤枠を調整してください。', false, fresh.windowClasses, fresh.recovery);
+        }
+        if (!projected.visible) throw new ReactionRangeError('赤枠がクロップ範囲または画面の外にあります。見える位置に戻るのを待っています。', false, fresh.windowClasses, fresh.recovery);
+        visibleRegion = projected.visible;
+        if (!isReactionDisplay(target)) captureRegion = projected.full;
+        if (!saved.sourceRegion && fresh.preference) upgradedPreference = { ...fresh.preference,
+          manualRange:{ ...saved, sourceRegion:relativeReactionRange(saved.region, fresh.captureRegion) } };
+        calibrated = true;
       }
-      captureRegion = fresh.captureRegion; dependencies = fresh.dependencies; rangeRecovery = fresh.recovery;
+      if (isReactionDisplay(target) && !binding?.fingerprint) {
+        if (!containsRegion(fresh.region, visibleRegion)) throw new ReactionError(409, '赤枠を画面キャプチャの表示範囲内に指定してください。');
+        monitorBinding = { ...fresh.binding, fingerprint:null };
+        if (!manualMonitor && fresh.monitorPreference) manualMonitor = { context:frame.context, scene:frame.scene, preference:{
+          ...fresh.monitorPreference,
+          manualRange:{ layout:fresh.layout, region:visibleRegion, sourceRegion:relativeReactionRange(visibleRegion, fresh.captureRegion) },
+        } };
+      }
+      dependencies = fresh.dependencies; rangeRecovery = fresh.recovery;
     }
+    const {canvasWidth,canvasHeight} = frame.metadata;
     const viewport = (window: ReactionWindow) => {
       const insets = isReactionDisplay(window) ? { left:0, top:0, right:0, bottom:0 } : this.settings.insets;
-      return reactionCanvasViewport(window, insets, frame.metadata.canvasWidth, frame.metadata.canvasHeight, captureRegion);
+      return reactionCanvasViewport(window, insets, canvasWidth, canvasHeight, captureRegion);
     };
+    const previousSize = edit?.resume.windowSize;
+    if (edit && previousSize && target.id === edit.resume.targetId && target.pid === edit.resume.pid && !isReactionDisplay(target) &&
+        viewport({...target,...previousSize})) {
+      edit.checkSize = current => {
+        if (current.width >= previousSize.width && current.height >= previousSize.height) return;
+        const fit = assessReactionViewport(current,this.settings.insets,canvasWidth,canvasHeight,captureRegion);
+        if (fit.kind === 'small' || fit.kind === 'insets') {
+          throw new EditWindowUnavailable({reason:'size',target:{id:target.id,pid:target.pid},ready:w => !!viewport(w)});
+        }
+      };
+    }
     const checkViewport = (window: ReactionWindow) => {
+      edit?.checkSize?.(window);
       if (!viewport(window)) throw new ViewportUnavailableError(windows => windows.some(current => !current.minimized &&
         (current.id === window.id && current.pid === window.pid || !isReactionDisplay(window) && matchesWindowHint(current, window)) && !!viewport(current)), rangeRecovery);
     };
-    const viewportTarget = candidate ? currentCandidate() : target;
-    if (!viewportTarget) throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
-    checkViewport(viewportTarget);
+    const checkedTarget = () => {
+      const current = this.desktop.inventory().windows.find(w => w.id === target.id && w.pid === target.pid);
+      if (!current) throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
+      checkViewport(current);
+      return current;
+    };
+    let viewportTarget = checkedTarget();
     if (!valid(read, frame)) throw new ReactionError(409, '表示条件が変わりました。');
     const verifyProgramContext = async () => {
       const program = await this.readProgram(read, start);
+      if (edit && !program) throw new EditPreparationUnavailable('OBSの本番シーンを取得できませんでした。');
       if (program?.context !== frame.context || program.scene !== frame.scene) throw new ReactionError(409, '映像が変わりました。赤枠を再確認してください。');
     };
     const verifyExistingRange = async () => {
       await verifyProgramContext();
-      const original = resumingEdit && !binding && this.editResume?.targetKey === this.targetKey() ? this.editResume?.fingerprint : undefined;
-      const fingerprint = original ?? verifiedFingerprint;
+      const original = resumingEdit && !binding?.fingerprint && this.editResume?.targetKey === this.targetKey() ? this.editResume?.fingerprint : undefined;
+      const restoredWindow = resumingEdit && this.editResume?.captureSleep ? this.editResume.windowSource?.evidence : undefined;
+      const fingerprint = edit?.fallback?.fingerprint ?? restoredWindow?.fingerprint ?? original ?? verifiedFingerprint;
       if (fingerprint) {
         const fresh = await this.detectRange(read, target, this.desktop.inventory().windows, frame, new AbortController().signal,
-          isReactionDisplay(target) && !binding?.fingerprint, start);
-        if (fresh.binding.fingerprint !== fingerprint) throw new ReactionError(409, 'OBSの対応範囲が変わりました。赤枠を再確認してください。');
+          isReactionDisplay(target) && !binding?.fingerprint, start, undefined, edit?.fallback?.pathKey);
+        this.checkEditedCapture(edit,fresh);
+        if (fresh.target.id !== target.id || fresh.target.pid !== target.pid || fresh.binding.fingerprint !== fingerprint) throw new ReactionError(409, 'OBSの対応範囲が変わりました。赤枠を再確認してください。');
         dependencies = fresh.dependencies;
         verifiedFingerprint = fresh.binding.fingerprint;
       } else {
@@ -864,8 +1454,14 @@ export class ReactionController {
       if (!valid(undefined, frame)) throw new ReactionError(409, '表示条件が変わりました。');
       await withCurrentRead(verifyExistingRange);
     };
+    if (!valid(read, frame)) throw contextChanged();
     this.dependencies = dependencies;
-    await this.session.awaitWork(this.desktop.prepare(), start, 'native');
+    try { await this.session.awaitWork(this.desktop.prepare(), start, 'native'); }
+    catch (error) {
+      if (edit) throw new EditPreparationUnavailable('PC表示のウィンドウを準備できませんでした。');
+      throw error;
+    }
+    if (!valid(undefined,frame)) throw new ReactionError(409,'開始を取り消しました。');
     if (!startWindowsValid()) throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
     if (!candidate) await confirmExistingRange();
     if (!valid(read, frame)) throw new ReactionError(409, '表示条件が変わりました。');
@@ -874,10 +1470,18 @@ export class ReactionController {
     const activate = () => {
       if (!binding) this.settings = { ...this.settings, binding: manual };
       this.dependencies = dependencies;
-      const monitor = isReactionDisplay(target) ? { id: target.id, context: frame.context } : candidate ? this.session.follow?.monitor : undefined;
-      const follow = binding?.fingerprint ? { context: frame.context, monitor } : undefined;
+      const preference = this.scenePreference(frame);
+      if (preference?.window && !this.chosenWindows.has(preference.sceneKey) && sameWindowHint(target, preference.window)) {
+        this.chosenWindows.set(preference.sceneKey, { id:target.id, pid:target.pid, hint:target, ambiguous:!!preference.instanceOnly });
+      }
+      const monitor = isReactionDisplay(target) ? { id: target.id, context: frame.context } : candidate && !preference?.window ? this.session.follow?.monitor : undefined;
+      const selectedScenesOnly = calibrated || this.session.follow?.selectedScenesOnly || this.editResume?.selectedScenesOnly;
+      const follow = binding?.fingerprint && !recoveringMonitor ? { context: frame.context, monitor, selectedScenesOnly } : undefined;
       const { canvasWidth, canvasHeight } = frame.metadata;
-      this.session.show({ id: target.id, pid: target.pid, displayGeometry, fingerprint: verifiedFingerprint ?? undefined },
+      const explicitWindow = this.editResume?.explicitWindow && this.editResume.targetKey === this.targetKey();
+      const windowSource = !isReactionDisplay(target) ? this.rememberWindowSource(read,target,frame,dependencies,verifiedFingerprint) : undefined;
+      this.session.show({ id: target.id, pid: target.pid, displayGeometry, fingerprint: verifiedFingerprint ?? undefined, manualMonitor, explicitWindow, windowSource,
+        windowSize:displayGeometry ? undefined : {width:viewportTarget.width,height:viewportTarget.height} },
         { ...captureRegion }, { canvasWidth, canvasHeight }, follow);
       this.confirmDisplay(target);
       this.message = isReactionDisplay(target) ? '対象モニターに表示します。' : this.settings.foregroundOnly ? '対象が前面のとき表示します。' : '対象が背面でも表示します。';
@@ -885,6 +1489,7 @@ export class ReactionController {
     const checkStart = () => {
       if (!valid(read, frame)) throw new ReactionError(409, '表示条件が変わりました。');
       if (!startWindowsValid()) throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
+      viewportTarget = checkedTarget();
     };
     if (candidate) {
       const verifyProgram = async () => {
@@ -893,11 +1498,12 @@ export class ReactionController {
       };
       await verifyProgram();
       let compensated = false;
-      const saving = this.saveAutomaticRange(candidate, () => {
+      const saving = this.saveAutomaticRange({ ...candidate, region:visibleRegion, binding:recoveringMonitor ? { ...candidate.binding, fingerprint:null } : candidate.binding }, () => {
         if (!valid(read, frame)) return false;
         const current = currentCandidate();
         if (!current || !startWindowsValid()) throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
         checkViewport(current);
+        viewportTarget = current;
         return true;
       }, {
         verify: async () => {
@@ -909,12 +1515,13 @@ export class ReactionController {
         },
         activate,
         restored: () => { compensated = true; },
-      });
+      }, upgradedPreference);
       await this.session.awaitWork(saving, start, 'saving', () => compensated);
     } else if (!binding && this.settings.autoStartOnPublish) {
       await this.commit(current => ({ ...current, binding: manual }), () => {
         if (!valid(resumingEdit ? undefined : read, frame) || this.selected()?.id !== target.id || !displayValid()) return false;
         if (!startWindowsValid()) throw new ReactionRangeError('対象候補の変化を再確認しています。', true);
+        viewportTarget = checkedTarget();
         return true;
       }, false, { verify: confirmExistingRange, activate });
     } else {
@@ -924,11 +1531,16 @@ export class ReactionController {
     this.tick();
     this.changed();
   }
-  testDesktop() {
+  testDesktop(value: unknown = {}) {
+    if (!record(value) || Object.keys(value).some(key => key !== 'group') || value.group !== undefined && !REACTION_SIZE_GROUPS.includes(value.group as ReactionSizeGroup)) throw new ReactionError(400, 'テストするリアクションを選択してください。');
+    const group = (value.group ?? 'point') as ReactionSizeGroup;
     this.tick();
     if (!this.enabled) throw new ReactionError(409, '先にPC表示を開始してください。');
-    const { x, y, width, height } = this.settings.region;
-    if (!this.deliverPoint(x + width / 2, y + height / 2, { intent: 'look', at: this.now() })) {
+    const visible = this.settings.region, capture = this.captureRegion ?? visible, canvas = this.desktopCanvas();
+    const left = Math.max(visible.x, capture.x), top = Math.max(visible.y, capture.y);
+    const width = Math.min(visible.x + visible.width, capture.x + capture.width) - left;
+    const height = Math.min(visible.y + visible.height, capture.y + capture.height) - top;
+    if (!this.showing || !canvas || width <= 0 || height <= 0) {
       if (this.enabled && this.runningTarget && this.settings.foregroundOnly && !isReactionDisplay(this.settings.target) &&
           this.desktopCanvas() && this.selected()?.minimized === false &&
           this.desktop.inventory().foreground !== this.runningTarget.id) {
@@ -936,8 +1548,28 @@ export class ReactionController {
       }
       throw new ReactionError(409, 'テスト表示できません。表示先とOBS映像を確認してください。');
     }
+    const x = left + width / 2, y = top + height / 2, at = this.now(), sizeScale = this.settings.sizePercent[group] / 100;
+    if (group === 'point') {
+      this.deliverPoint(x, y, { intent: 'look', at, sizeScale });
+      return;
+    }
+    if (group === 'area' && (width < .01 - 1e-9 || height < .01 - 1e-9)) throw new ReactionError(409, '丸をテスト表示できる範囲が足りません。PC表示とOBS映像の範囲を確認してください。');
+    // A private test uses the existing canvas scale even after its preview JPEG expires.
+    // It never enters public acceptance, increments counters, or updates placement history.
+    const frame = this.frames.metadata() ?? { id: `test:${this.instance}`, capturedAt: at, validForMs: 0, width: canvas.canvasWidth, height: canvas.canvasHeight, canvasWidth: canvas.canvasWidth, canvasHeight: canvas.canvasHeight, generation: this.frames.generation, url: '' };
+    const event: ReactionDesktopEvent = { ...this.publicView(), accepting: true, frame, kind: group === 'emotion' ? 'heart' : group === 'area' ? 'area' : group, at, sizeScale, testAnchor: {x,y} };
+    if (group === 'area') {
+      // Keep the representative within the visible capture and above the renderer's 1% minimum.
+      const areaWidth = Math.max(.01, width / 2), areaHeight = Math.max(.01, height / 2);
+      Object.assign(event, { shape: 'ellipse', area: { x: x - areaWidth / 2, y: y - areaHeight / 2, width: areaWidth, height: areaHeight }, clip: {...visible} });
+    }
+    if (group === 'sticker') {
+      const size = reactionStickerSize(canvas.canvasWidth, canvas.canvasHeight, sizeScale);
+      Object.assign(event, { sticker: 'surprise', stickerPlacement: { x: (1 - size.width) / 2, y: (1 - size.height) / 2, ...size } });
+    }
+    this.desktop.reaction(event);
   }
-  private deliverPoint(x: number, y: number, details?: { intent: ReactionPointIntent; at: number }) {
+  private deliverPoint(x: number, y: number, details?: { intent: ReactionPointIntent; at: number; sizeScale?: number }) {
     const visible = this.settings.region, r = this.captureRegion ?? visible, canvas = this.desktopCanvas();
     if (x < visible.x - 1e-9 || x > visible.x + visible.width + 1e-9 || y < visible.y - 1e-9 || y > visible.y + visible.height + 1e-9) return false;
     const px = (x - r.x) / r.width, py = (y - r.y) / r.height;
@@ -946,11 +1578,12 @@ export class ReactionController {
     return true;
   }
   private relevantRangeChange(deps: ReactionDependencies, type: string, data: Record<string, unknown>, pathOnly = false) {
+    pathOnly ||= !!deps.selectedPathOnly;
     if (/CurrentProgramScene|SceneCollection|VideoSettings|Disconnected|Disabled/.test(type)) return true;
     if (type === 'SceneNameChanged') return deps.items.some(i => i.scene === data.oldSceneName);
     if (/SceneItem/.test(type)) {
-      if (data.sceneName && !deps.scenes.includes(String(data.sceneName))) return false;
-      if (data.sceneName && data.sceneItemId !== undefined) {
+      if (typeof data.sceneName === 'string' && data.sceneName && !deps.scenes.includes(data.sceneName)) return false;
+      if (data.sceneName && typeof data.sceneItemId === 'number' && Number.isSafeInteger(data.sceneItemId) && data.sceneItemId >= 0) {
         const item = deps.items.find(i => i.scene === data.sceneName && i.id === data.sceneItemId);
         if (type === 'SceneItemTransformChanged') {
           return !!item && !(record(data.sceneItemTransform) && isDeepStrictEqual(data.sceneItemTransform, item.transform));
@@ -966,6 +1599,11 @@ export class ReactionController {
       return !ids.length || ids.some(x => sources.includes(String(x)));
     }
     return /SceneRemoved/.test(type) && (!data.sceneName || deps.scenes.includes(String(data.sceneName)));
+  }
+  private incompleteTransform(deps: ReactionDependencies, data: Record<string, unknown>) {
+    const known = deps.items.find(item => item.scene === data.sceneName && item.id === data.sceneItemId)?.transform;
+    const reported = data.sceneItemTransform;
+    return !record(known) || !record(reported) || Object.keys(known).some(key => !Object.hasOwn(reported, key) || typeof known[key] !== typeof reported[key] || typeof known[key] === 'number' && !Number.isFinite(reported[key]));
   }
   private sameReindexedItems(deps: ReactionDependencies, data: Record<string, unknown>) {
     const knownIds = deps.sceneItems?.find(({ scene }) => scene === data.sceneName)?.ids;
@@ -983,8 +1621,12 @@ export class ReactionController {
     }
     return ids.size === items.length && indexes.size === items.length;
   }
-  private async detectRange(read: ObsVisualReader, target: ReactionWindow | null, windows: ReactionWindow[], frame: StoredReactionFrame, signal: AbortSignal, manualDisplay = false, start?: AutomaticStart) {
+  private async detectRange(read: ObsVisualReader, target: ReactionWindow | null, windows: ReactionWindow[], frame: ReactionFrameReference, signal: AbortSignal, manualDisplay = false, start?: AutomaticStart, preference?: ReactionCapturePreference, previousPath?: string) {
     const reader = start ? { request: read.request.bind(read), valid: () => this.session.current(start) && read.valid() } : read;
+    const manual = start && this.session.follow?.manualMonitor;
+    if (manual && (manual.context !== frame.context || manual.scene !== frame.scene)) throw new ReactionError(409, '本番シーンが変わりました。赤枠を確認してください。');
+    const effectivePreference = manual?.preference ?? preference ?? this.scenePreference(frame);
+    const instance = effectivePreference?.window ? (preference ? target ?? undefined : this.chosenWindows.get(effectivePreference.sceneKey)) : undefined;
     this.rangeDiscoveries++;
     try {
       return await detectReactionRange(reader, target, windows, frame, signal, dependencies => {
@@ -993,8 +1635,75 @@ export class ReactionController {
       }, manualDisplay, start ? (request, pending) => {
         if (pending) start.pendingRead = request;
         else if (start.pendingRead === request && this.session.current(start)) start.pendingRead = undefined;
-      } : undefined);
+      } : undefined, effectivePreference, instance, previousPath);
     } finally { this.rangeDiscoveries--; }
+  }
+  private rememberWindowSource(read: ObsVisualReader, target: ReactionWindow, frame: ReactionFrameReference, deps: ReactionDependencies | null, fingerprint: string | null): WindowSource {
+    const leaf = deps?.items.at(-1);
+    if (leaf && fingerprint) return { evidence:{leaf,fingerprint,pathKey:deps?.pathKey} };
+    const source: WindowSource = {};
+    // Manual PC display also works without an identifiable OBS capture. Gather evidence without delaying it.
+    void detectReactionRange(read,target,structuredClone(this.desktop.inventory().windows),frame,new AbortController().signal)
+      .then(range => {
+        const item = range.dependencies.items.at(-1);
+        if (item && range.target.id === target.id && range.target.pid === target.pid && range.binding.fingerprint) {
+          source.evidence = { leaf:item,fingerprint:range.binding.fingerprint,pathKey:range.dependencies.pathKey };
+        }
+      }).catch(() => {});
+    return source;
+  }
+  private checkEditedCapture(edit: EditPhase | undefined, range: Pick<Awaited<ReturnType<typeof detectReactionRange>>,'target'|'dependencies'>) {
+    const leaf = range.dependencies.items.at(-1);
+    if (!edit || edit.kind !== 'editing' || this.session.edit !== edit || !leaf ||
+        range.target.id !== edit.resume.targetId || range.target.pid !== edit.resume.pid) return;
+    this.observeWindowCaptureSize(edit,{sceneName:leaf.scene,sceneItemId:leaf.id,sceneItemTransform:leaf.transform});
+    if (edit.resume.captureSleep?.restored === false) throw new EditWindowUnavailable({reason:'restore',target:range.target});
+  }
+  private observeWindowCaptureSize(edit: EditPhase, data: Record<string, unknown>) {
+    const leaf = edit.resume.windowSource?.evidence?.leaf, transform = data.sceneItemTransform;
+    if (!leaf || edit.resume.targetKey !== this.targetKey() || data.sceneName !== leaf.scene || data.sceneItemId !== leaf.id ||
+        !record(leaf.transform) || !record(transform)) return false;
+    const sleep = edit.resume.captureSleep;
+    if ((sleep || edit.waiting?.reason === 'restore') && isDeepStrictEqual(leaf.transform, transform)) {
+      if (sleep) sleep.restored = true;
+      else edit.resume.captureSleep = {restored:true,windowChangeSeen:true,since:this.frames.monotonicNow(),nextProbe:0};
+      return true;
+    }
+    const sw = transform.sourceWidth, sh = transform.sourceHeight;
+    const original = leaf.transform;
+    const reduced = !!edit.resume.windowSize && typeof sw === 'number' && typeof sh === 'number' && sw > 0 && sh > 0 &&
+      typeof original.sourceWidth === 'number' && typeof original.sourceHeight === 'number' &&
+      sw <= original.sourceWidth && sh <= original.sourceHeight && (sw < original.sourceWidth || sh < original.sourceHeight);
+    if (!reduced && (sw !== 0 || sh !== 0)) return false;
+    const expected: Record<string,unknown> = {...original,sourceWidth:sw,sourceHeight:sh};
+    for (const key of ['width','height']) {
+      if (!Object.hasOwn(original,key)) continue;
+      if (typeof transform[key] !== 'number' || !Number.isFinite(transform[key]) || !reduced && transform[key] !== 0) return false;
+      expected[key] = transform[key];
+    }
+    if (!isDeepStrictEqual(expected,transform)) return false;
+    const now = this.frames.monotonicNow();
+    if (!sleep || sleep.restored || !!sleep.reduced !== reduced) edit.resume.captureSleep = {reduced,restored:false,windowChangeSeen:false,since:now,nextProbe:now+500};
+    return true;
+  }
+  private checkSleepingCapture(edit: EditPhase) {
+    const sleep = edit.resume.captureSleep, source = edit.resume.windowSource?.evidence;
+    const now = this.frames.monotonicNow();
+    if (!sleep || sleep.restored || !source) return;
+    sleep.visibleSince ??= now;
+    if (now - sleep.visibleSince >= 16_000) { this.invalidateEditedRange(); return; }
+    if (sleep.probing || now < sleep.nextProbe) return;
+    sleep.nextProbe = now + 500;
+    sleep.probing = true;
+    const epoch = this.epoch, {scene,id} = source.leaf;
+    void Promise.resolve().then(async () => {
+      const read = this.read();
+      const result = await read.request('GetSceneItemTransform',{sceneName:scene,sceneItemId:id});
+      if (this.epoch !== epoch || this.session.edit?.kind !== 'editing' || this.session.edit.resume !== edit.resume || edit.resume.captureSleep !== sleep || sleep.restored || !read.valid()) return;
+      if (this.observeWindowCaptureSize(edit,{sceneName:scene,sceneItemId:id,sceneItemTransform:result.sceneItemTransform}) &&
+          (sleep.restored || sleep.windowChangeSeen || this.frames.monotonicNow()-sleep.since < REACTION_WINDOW_INVENTORY_MAX_AGE_MS)) return;
+      this.invalidateEditedRange();
+    }).catch(() => {}).finally(() => { sleep.probing = false; });
   }
   obsChanged(type: string, data: Record<string, unknown> = {}) {
     if (type === 'CurrentPreviewSceneChanged' || type === 'SceneListChanged' ||
@@ -1009,6 +1718,8 @@ export class ReactionController {
       this.programCheckRequested = true;
       return;
     }
+    const editing = this.session.edit;
+    if (type === 'SceneItemTransformChanged' && editing?.kind === 'editing' && this.observeWindowCaptureSize(editing,data)) return;
     for (const check of this.rangeChecks) if (this.relevantRangeChange(check.dependencies,type,data)) check.changed = true;
     if (this.session.recovery) {
       // Recovery probes recheck the capture paths. The saved binding may refer
@@ -1036,6 +1747,23 @@ export class ReactionController {
     // above still watch for changes while establishing a new path.
     if (type === 'SceneItemListReindexed' && deps && !preparingRange && this.sameReindexedItems(deps, data)) return;
     if (deps && !this.relevantRangeChange(deps,type,data,pathOnly)) return;
+    const verifiedManual = this.enabled ? !binding?.fingerprint && this.runningTarget?.fingerprint :
+      this.session.edit?.kind === 'editing' && this.targetKey() === edit?.targetKey && edit.fingerprint;
+    const leaf = deps?.items.at(-1), reported = data.sceneItemTransform;
+    const monitorResize = (this.runningTarget?.manualMonitor ?? edit?.manualMonitor) && leaf && leaf.scene === data.sceneName && leaf.id === data.sceneItemId &&
+      record(reported) && record(leaf.transform) && (reported.sourceWidth !== leaf.transform.sourceWidth || reported.sourceHeight !== leaf.transform.sourceHeight);
+    if (deps && verifiedManual && !this.autoBusy &&
+        (type === 'SceneItemListReindexed' || type === 'SceneItemTransformChanged' && (monitorResize || this.incompleteTransform(deps, data)))) {
+      const displaying = this.enabled;
+      if (displaying) this.pauseEditing(this.runningTarget?.manualMonitor);
+      const resume = this.editResume!;
+      resume.noticeRevision = (resume.noticeRevision ?? 0) + 1;
+      if (displaying) {
+        this.message = 'OBSの配置と表示先を確認しています。';
+        void this.resumeEditedDesktop(this.epoch);
+      }
+      return;
+    }
     const validatingRange = this.tracksProgram() || !!this.session.edit || this.session.preparingManually ||
       this.autoBusy || this.confirmingPublishRange === this.epoch;
     if (!binding) {
@@ -1101,13 +1829,13 @@ export class ReactionController {
       if (!this.frames.getPublic(String(value.frameId))) throw retiredFrame();
     }
     this.counts[kind]++; this.sequence++;
-    const event: ReactionEvent = { ...this.publicView(), kind, ...(kind === 'sticker' ? {sticker: reactionSticker(value.sticker)!.id} : {}), at: this.now(), ...(kind === 'point' ? { x: Number(value.x), y: Number(value.y), frameId: String(value.frameId) } : kind === 'area' ? {area: structuredClone(value.area) as ReactionRegion, shape: value.shape as 'ellipse' | 'rectangle', frameId: String(value.frameId)} : {}) };
+    const event: ReactionEvent = { ...this.publicView(), kind, sizeScale: this.settings.sizePercent[reactionSizeGroup(kind)] / 100, ...(kind === 'sticker' ? {sticker: reactionSticker(value.sticker)!.id} : {}), at: this.now(), ...(kind === 'point' ? { x: Number(value.x), y: Number(value.y), frameId: String(value.frameId) } : kind === 'area' ? {area: structuredClone(value.area) as ReactionRegion, shape: value.shape as 'ellipse' | 'rectangle', frameId: String(value.frameId)} : {}) };
     if (kind === 'arrow' && validArrowPoint(value.from) && validArrowPoint(value.to)) Object.assign(event, {from:{...value.from},to:{...value.to},frameId:String(value.frameId)});
     if (kind === 'point') {
       event.intent = validReactionPointIntent(value.intent) ? value.intent : 'look';
-      this.deliverPoint(Number(value.x), Number(value.y), { intent: event.intent, at: event.at });
+      this.deliverPoint(Number(value.x), Number(value.y), { intent: event.intent, at: event.at, sizeScale: event.sizeScale });
     }
-    if (kind === 'sticker') event.stickerPlacement = this.stickerPlacement.choose(`${this.instance}:${this.sequence}`, this.frames.monotonicNow(), reactionSticker(event.sticker)!.duration, event.frame?.canvasWidth, event.frame?.canvasHeight);
+    if (kind === 'sticker') event.stickerPlacement = this.stickerPlacement.choose(`${this.instance}:${this.sequence}`, this.frames.monotonicNow(), reactionSticker(event.sticker)!.duration, event.frame?.canvasWidth, event.frame?.canvasHeight, event.sizeScale);
     const r = this.settings.region;
     const arrowVisible = event.to && event.to.x >= r.x && event.to.x <= r.x+r.width && event.to.y >= r.y && event.to.y <= r.y+r.height;
     if (kind !== 'point' && this.showing && (kind !== 'arrow' || arrowVisible)) this.desktop.reaction(kind === 'area' || kind === 'arrow' ? {...event, clip:{...r}} : event);

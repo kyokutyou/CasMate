@@ -1,5 +1,5 @@
 import { ListenerReactionsPanel } from '../components/ListenerReactionsPanel';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { connectionKeys, type AppSettings, type SettingsSection, type VoicevoxSpeaker } from '../../shared/types';
 import { useApplicationState } from '../api';
 import { ListenerPollPanel } from '../components/ListenerPollPanel';
@@ -8,6 +8,8 @@ import { CommentListPanel } from '../components/CommentListPanel';
 import { CommentOverlayPanel } from '../components/CommentOverlayPanel';
 import { ObsOverlayTestPanel, CommentReceptionControls } from '../components/ObsOverlayTestPanel';
 import { SpeechRecognitionOverlayPanel } from '../components/SpeechRecognitionOverlayPanel';
+import { ClockSettingsPanel } from '../clock/ClockSettingsPanel';
+import { defaultClockOptions } from '../../shared/obs-clock';
 import { openObsDesignBrowser } from '../obs-style-editor/open-editor';
 import { useSuccessNoticeExpiry } from '../use-success-notice-expiry';
 import { tailscaleStatusMessage } from '../mobile-speech-status';
@@ -26,6 +28,7 @@ import { PcStatus } from '../components/PcStatus';
 import { ObsUrlsPanel } from '../components/ObsUrlsPanel';
 import { ApplicationSettingsPanel } from '../components/ApplicationSettingsPanel';
 import { ObsSourceRegistrationDialog, type ObsSourceRegistrationEntry, type ObsSourceRegistrationWarning } from '../components/ObsSourceRegistrationDialog';
+import { ObsSourceSettingsEntry } from '../components/ObsSourceSettingsEntry';
 import { SettingsCard } from '../components/SettingsCard';
 import { TextEffectsPanel } from '../components/TextEffectsPanel';
 import { messages, connectionLabel, statusLabels } from '../messages';
@@ -38,10 +41,19 @@ import { defaultManagementTextSize, type ManagementTextSizeId } from '../../shar
 import { useManagementPreference } from '../use-management-preference';
 import type { InitialSetupCommand } from '../../shared/initial-setup';
 import { SetupCharacter } from '../components/SetupCharacter';
-import { setupValidationEditors } from '../management-navigation';
+import { ManagementNavigation, obsOverlayByEditor, setupValidationEditors } from '../management-navigation';
 
 type Notice = { message: string; tone: 'success' | 'error'; owner?: 'applicationTheme' | 'applicationTextSize' };
 type ShortcutOperation = 'commentSpeech' | 'aiListener' | 'speechRecognition' | 'commentListWindow' | 'characterWindow' | 'settingsDirectory';
+
+function OverlaySettingsRegistration({ onOpen }: { onOpen(request: ObsSourceRegistrationEntry): void }) {
+  const navigation = useContext(ManagementNavigation);
+  const overlay = navigation?.editor && !navigation.initialSetup ? obsOverlayByEditor.get(navigation.editor) : undefined;
+  if (overlay === 'comments' || overlay === 'speech' || overlay === 'effects' || overlay === 'character') {
+    return <ObsSourceSettingsEntry overlay={overlay} onOpen={onOpen}/>;
+  }
+  return null;
+}
 
 export function Dashboard() {
   const api = useApplicationState(true);
@@ -347,6 +359,10 @@ export function Dashboard() {
         saveError={saveErrors.commentOverlay} onOperationStart={() => setNotice(null)}
         onChange={value => saveDeferred('commentOverlay', value)}
         onSave={value => saveImmediate('commentOverlay', value)} />
+      <ClockSettingsPanel options={snapshot.settings.application.obsClock?.options ?? defaultClockOptions}
+        onRegisterSource={setObsRegistrationRequest}
+        onSave={async value => { await api.mutate('/api/obs-design/clock/options', 'PUT', value); setNotice({ message: '日時の表示設定を保存しました。', tone: 'success' }); }}
+        onEditDesign={() => navigator.userAgent.includes('Electron') ? api.mutate('/api/windows/obs-design/show', 'POST', { target: 'clock' }) : openObsDesignBrowser('clock')}/>
       <SpeechRecognitionOverlayPanel settings={draft.speechRecognitionOverlay} saveError={saveErrors.speechRecognitionOverlay}
         renderTest={(active, invalid) => <CommentReceptionControls api={api} speech active={active} unsaved={invalid || Boolean(saveErrors.speechRecognitionOverlay) || hasPendingSave('speechRecognitionOverlay')} invalidSelector='.speech-recognition-overlay-panel [aria-invalid="true"]' notice={(message, error) => error ? reportError(message) : setNotice({ message, tone: 'success' })}/>}
         onEditDesign={() => navigator.userAgent.includes('Electron') ? api.mutate('/api/windows/obs-design/show', 'POST', { target: 'speech' }) : openObsDesignBrowser('speech')}
@@ -413,6 +429,7 @@ export function Dashboard() {
         }}
         onOperationStart={() => setNotice(null)} onError={reportApplicationError} onThemeRecovered={resolveThemeError} onTextSizeRecovered={resolveTextSizeError}
         onSuccess={message => setNotice({ message, tone: 'success' })} />
+      <OverlaySettingsRegistration onOpen={setObsRegistrationRequest}/>
       <ObsSourceRegistrationDialog smartphoneObsInput={api.connected ? api.smartphoneObsInput : undefined} request={obsRegistrationRequest} onOpen={setObsRegistrationRequest} onClose={() => setObsRegistrationRequest(null)}
         state={snapshot.obsSourceRegistration} obs={snapshot.obsControl} smartphone={snapshot.smartphone} smartphoneBlockedReason={smartphoneRegistrationBlocked}
         baseUrl={baseUrl} recoveries={registrationRecoveries} context={api.obsSourceContext} add={api.obsSourceAdd}

@@ -5,6 +5,7 @@ import type { ReactionFrame } from '../../shared/listener-reactions';
 import { ReactionProgramObservation, type ReactionProgram } from './reaction-program-observation';
 
 export interface StoredReactionFrame extends ReactionProgram { metadata: ReactionFrame; bytes: Buffer; observedAt?: number }
+export type ReactionFrameReference = Pick<StoredReactionFrame, 'metadata' | 'context' | 'scene'>;
 type ObservedReactionFrame = StoredReactionFrame & { requestedAt: number; observedAt: number; publicEpoch: number };
 type ProgramObservationTicket = { generation: number; start: number };
 const CAPTURE_TIMEOUT_MS = 10_000;

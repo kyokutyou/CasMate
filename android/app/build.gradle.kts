@@ -15,8 +15,8 @@ android {
         applicationId = "jp.casmate.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.5.2"
+        versionCode = 5
+        versionName = "0.5.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }

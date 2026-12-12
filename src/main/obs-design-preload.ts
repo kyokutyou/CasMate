@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ObsDesignBridge } from '../shared/obs-design-bridge';
 const bridge: ObsDesignBridge = {
   onTarget(listener) {
-    const receive = (_event: unknown, target: unknown) => { if (target === 'comments' || target === 'speech') listener(target); };
+    const receive = (_event: unknown, target: unknown) => { if (target === 'comments' || target === 'speech' || target === 'clock') listener(target); };
     ipcRenderer.on('casmate:obs-design-target', receive);
     ipcRenderer.send('casmate:obs-design-ready');
     return () => ipcRenderer.removeListener('casmate:obs-design-target', receive);

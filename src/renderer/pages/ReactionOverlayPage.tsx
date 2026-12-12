@@ -1,4 +1,3 @@
-import { reactionSticker } from '../../shared/reaction-stickers';
 import { useEffect, useRef } from 'react';
 import { useTransparentDocument } from '../use-transparent-document';
 import { playReactionParticles } from '../reactions/particles';
@@ -20,17 +19,17 @@ export function ReactionOverlayPage() {
         if (stopped) return;
         if (data.kind === 'arrow') {
           const age = reactionEventAge(data.at);
-          if (areas.current && data.accepting && data.from && data.to && data.frame && age !== null && age < 4000) placeArrow(areas.current,data.from,data.to,{age,clip:data.clip});
+          if (areas.current && data.accepting && data.from && data.to && data.frame && age !== null && age < 4000) placeArrow(areas.current,data.from,data.to,{age,clip:data.clip,sizeScale:data.sizeScale});
         } else if (data.kind === 'area') {
           const age = reactionEventAge(data.at);
-          if (areas.current && data.accepting && data.area && data.shape && data.frame && age !== null && age < 4000) placeArea(areas.current,data.area,data.shape,data.frame.canvasWidth,{duration:4000-age,clip:data.clip});
-        } else if (particles.current) playReactionParticles(particles.current, data);
+          if (areas.current && data.accepting && data.area && data.shape && data.frame && age !== null && age < 4000) placeArea(areas.current,data.area,data.shape,data.frame.canvasWidth,{duration:4000-age,clip:data.clip,sizeScale:data.sizeScale});
+        } else if (particles.current) playReactionParticles(particles.current, data, data.testAnchor);
       });
       bridge.marker(data => {
         if (stopped || !layer.current) return;
         Object.assign(layer.current.style, { position: 'absolute', inset: 'auto', left: data.region.x * 100 + '%', top: data.region.y * 100 + '%', width: data.region.width * 100 + '%', height: data.region.height * 100 + '%' });
         const age = data.at === undefined ? 0 : reactionEventAge(data.at);
-        if (age !== null && age < 4000) placeMarker(layer.current, data.x, data.y, data.canvasWidth, {duration:4000-age,intent:data.intent});
+        if (age !== null && age < 4000) placeMarker(layer.current, data.x, data.y, data.canvasWidth, {duration:4000-age,intent:data.intent,sizeScale:data.sizeScale});
       }); bridge.clear(clear);
       return () => { stopped = true; clear(); };
     }
@@ -44,10 +43,10 @@ export function ReactionOverlayPage() {
         if (data.instance === instance && data.sequence <= sequence) return;
         instance = data.instance; sequence = data.sequence; update(data);
         const age = reactionEventAge(data.at);
-        if (!data.accepting || age === null || (data.kind === 'area' || data.kind === 'point' || data.kind === 'arrow' ? age >= 4000 : age >= (data.kind === 'sticker' ? reactionSticker(data.sticker)?.duration ?? 0 : 3001))) return;
-        if (data.kind === 'arrow' && areas.current && data.from && data.to && data.frame) { placeArrow(areas.current,data.from,data.to,{age}); return; }
-        if (data.kind === 'area' && areas.current && data.area && data.shape && data.frame) { placeArea(areas.current,data.area,data.shape,data.frame.canvasWidth,{duration:4000-age}); return; }
-        if (data.kind === 'point' && layer.current && data.frame && typeof data.x === 'number' && typeof data.y === 'number') { placeMarker(layer.current, data.x, data.y, data.frame.canvasWidth, {duration:4000-age,intent:data.intent}); return; }
+        if (!data.accepting || age === null || (['area','point','arrow'].includes(data.kind) && age >= 4000)) return;
+        if (data.kind === 'arrow' && areas.current && data.from && data.to && data.frame) { placeArrow(areas.current,data.from,data.to,{age,sizeScale:data.sizeScale}); return; }
+        if (data.kind === 'area' && areas.current && data.area && data.shape && data.frame) { placeArea(areas.current,data.area,data.shape,data.frame.canvasWidth,{duration:4000-age,sizeScale:data.sizeScale}); return; }
+        if (data.kind === 'point' && layer.current && data.frame && typeof data.x === 'number' && typeof data.y === 'number') { placeMarker(layer.current, data.x, data.y, data.frame.canvasWidth, {duration:4000-age,intent:data.intent,sizeScale:data.sizeScale}); return; }
         const container = particles.current; if (!container || !['heart','clap','cheer','sticker'].includes(data.kind)) return;
         playReactionParticles(container, data);
       } catch { clear(); }

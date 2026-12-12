@@ -17,6 +17,7 @@
 .overlay-timing-row h4{margin:0;font-size:var(--management-font-body);font-weight:400}
 .overlay-timing-active{flex:none;min-width:3em;min-height:1.7em;text-align:right;color:var(--studio-accent);font-size:var(--management-font-secondary)}
 .comment-overlay-panel .overlay-timing-main{margin:0;font-size:var(--management-font-body);font-weight:400}
+.overlay-timing-row .overlay-input{position:relative}
 .overlay-timing-row .overlay-input>label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .overlay-timing-row .overlay-number-unit input{width:80px;height:36px}
 .comment-overlay-panel .overlay-timing-row .overlay-input-help{--compact-feedback-font-size:var(--management-font-secondary);font-size:var(--management-font-secondary)}

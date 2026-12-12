@@ -1,6 +1,7 @@
 import { createContext, type ReactNode } from 'react';
 import type { ConnectionKey } from '../shared/types';
 import type { SmartphoneNetwork } from '../shared/smartphone';
+import type { obsOverlayDefinitions } from '../shared/obs-source-registration';
 import { initialSetupSteps, type InitialSetupRecord, type SetupPosition, type SmartphoneUse } from '../shared/initial-setup';
 
 export const managementPages = [
@@ -16,12 +17,21 @@ export const managementSections = [
   { group: 'コメント', items: [['sources', 'コメント取得', '接続先・自動接続', '◉'], ['commentFilter', 'コメントフィルター', 'NGワード・アスキーアート', '◇'], ['nextThread', '掲示板の次スレッド作成', '作成条件・案内・復旧', '↗']] },
   { group: '音声・AI', items: [['commentSpeech', 'コメント読み上げ', '話者・速度・VOICEVOX', '♫'], ['speechRecognition', '配信者音声認識', 'マイク・認識設定・OBS表示', '♩'], ['aiListener', 'AIリスナー', '人格・参加設定・記憶・連携', '✦']] },
   { group: '表示・演出', items: [['textEffects', 'コメント文字演出', '反応ワード・ルール・テスト', '✧'], ['character', 'キャラクター', '画像・微動・ウィンドウ', '♧'], ['commentList', 'コメント一覧', '外観・表示項目', '☷']] },
-  { group: 'OBS', items: [['commentOverlay', 'OBSコメント表示', '表示方法・表示項目・デザイン', '▤'], ['speechRecognitionOverlay', 'OBS音声認識表示', '表示時間・別窓でデザイン編集', '♩'], ['obsControl', 'OBS操作', 'OBS接続・音声とAndroidの操作設定', '◎'], ['urls', 'OBSにソースを追加', 'OBSへの追加・URL', '↗']] },
+  { group: 'OBS', items: [['commentOverlay', 'OBSコメント表示', '表示方法・表示項目・デザイン', '▤'], ['speechRecognitionOverlay', 'OBS音声認識表示', '表示時間・別窓でデザイン編集', '♩'], ['obsClock', 'OBS日時表示', '日付・時刻の書式とデザイン', '◷'], ['obsControl', 'OBS操作', 'OBS接続・音声とAndroidの操作設定', '◎'], ['urls', 'OBSにソースを追加', 'OBSへの追加・URL', '↗']] },
   { group: 'スマホ連携', items: [['smartphone', 'スマホ連携', 'コメント・読み上げ・映像送信', '▯']] },
   { group: 'リスナー参加', items: [['listenerReactions', 'リスナーリアクション', 'ここ見て！・ハート・拍手', '♡'], ['listenerPoll', 'リスナー投票', 'お題・投票ページ・結果公開', '▥']] },
   { group: 'アプリ', items: [['application', 'アプリ設定', '配色・文字サイズ・ポート・バージョン', '⚙']] },
 ] as const;
 export type ManagementEditor = typeof managementSections[number]['items'][number][0] | 'mobileSpeech' | 'outdoor';
+export const obsOverlayByEditor: ReadonlyMap<ManagementEditor, keyof typeof obsOverlayDefinitions> = new Map([
+  ['commentOverlay', 'comments'],
+  ['speechRecognitionOverlay', 'speech'],
+  ['obsClock', 'clock'],
+  ['textEffects', 'effects'],
+  ['character', 'character'],
+  ['listenerPoll', 'poll'],
+  ['listenerReactions', 'reactions'],
+]);
 export function setupEditor(position: SetupPosition, selected?: InitialSetupRecord['selected']): ManagementEditor | null {
   return position === 'obsDisplay' ? !selected || selected.includes('commentOverlay') ? 'commentOverlay' : selected.includes('speechRecognition') ? 'speechRecognitionOverlay' : selected.includes('textEffects') ? 'textEffects' : selected.includes('character') ? 'character' : 'commentOverlay'
     : ['welcome', 'features', 'summary'].includes(position) ? null : position as ManagementEditor;

@@ -26,6 +26,53 @@ app.whenReady().then(async()=>{
     stage='OBS connection';obs=new ObsControlController({store:{load:async()=>record,save:async()=>{throw new Error('Read-only fixture');}}});await obs.start();await obs.retry();
     const frames=new ReactionFrames(()=>obs.visualReader('background'));
     desktop=new NativeReactionDesktop(join(root,'resources','reactions'),()=>{throw new Error('This fixture never opens a rendering window');});
+    if (process.argv.includes('--capture-choices')) {
+      stage='scene capture choices';
+      const {ReactionStore}=require(join(root,'dist-electron/main/reactions/reaction-store.js'));
+      const store=new ReactionStore(join(process.argv[3],'test-reactions.json'));
+      const tracker=desktop;
+      const localDesktop={
+        inventory:()=>tracker.inventory(), demand:value=>tracker.demand(value),
+        prepare:async()=>{}, render:()=>{}, clear:()=>{}, close:()=>{},
+      };
+      const open=async()=>{
+        const read=()=>obs.visualReader('background','reaction');
+        controller=new ReactionController(store,new ReactionFrames(read),read,localDesktop);
+        await controller.initialize();
+        controller.preview(); await controller.frames.tick();
+      };
+      const view=()=>controller.view({status:'off',url:null,message:''});
+      const list=async()=>{
+        const until=Date.now()+15000;
+        while(Date.now()<until){
+          controller.preview();
+          const choices=view().captureChoices;
+          if(choices?.options.length>=2)return choices;
+          await new Promise(resolve=>setTimeout(resolve,150));
+        }
+        assert.fail('Two visible monitor captures are required');
+      };
+      await open();
+      const initial=await list();
+      const pair=initial.options.filter(a=>a.region && initial.options.some(b=>b.key!==a.key && b.targetId===a.targetId && b.region));
+      assert.ok(pair.length>=2, 'Two captures on the same monitor are required');
+      for(const option of pair.slice(0,2)){
+        await list();
+        await controller.chooseCapture(initial.sceneKey,option.key,view().generation);
+        assert.equal(view().desktop.enabled,false);
+        assert.deepEqual(view().settings.region,option.region);
+        await controller.startDesktop();
+        assert.equal(view().desktop.enabled,true);
+        assert.equal(view().settings.capturePreferences[0].key,option.key);
+        controller.stopDesktop();
+      }
+      await controller.shutdown(); await open(); await list();
+      await controller.startDesktop();
+      assert.equal(view().desktop.enabled,true);
+      assert.equal(view().settings.capturePreferences[0].key,pair[1].key);
+      await controller.shutdown();controller=null;await desktop.close();await obs.stop();
+      console.log('PASS: both live capture placements, PC start checks and restored scene preference (isolated store and overlay)');app.exit(0);return;
+    }
     controller=new ReactionController({load:async()=>defaultReactionSettings(),save:async()=>{throw new Error('Read-only fixture');}},frames,()=>obs.visualReader('background'),desktop);await controller.initialize();
     stage='OBS capture';await frames.tick();const frame=frames.metadata();assert.ok(frame,'OBS capture failed');assert.ok(Math.max(frame.width,frame.height)<=640);assert.ok(frames.get(frame.id).bytes.length<=2*1024*1024);
     stage='reaction acceptance';controller.setOnline(true);await controller.react({kind:'heart'});await controller.react({kind:'clap'});await controller.react({kind:'point',frameId:frame.id,x:.5,y:.5});

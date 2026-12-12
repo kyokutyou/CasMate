@@ -2,16 +2,17 @@
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const ease=value=>{const t=clamp(value,0,1);return 1-Math.pow(1-t,3);};
 const mix=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
-export function drawArrowFrame(c,label,root,from,to,W,H,ms,{preview=false,reducedMotion=false,dpr=1}={}){
+export function drawArrowFrame(c,label,root,from,to,W,H,ms,{preview=false,reducedMotion=false,dpr=1,sizeScale=1}={}){
  const fx={getContext:()=>c},ghost=preview?{from,to}:null,active={from,to},reduced={matches:reducedMotion},palette={color:'#237b90'};
  const arrowGeometry=record=>{const start={x:record.from.x*W,y:record.from.y*H},end={x:record.to.x*W,y:record.to.y*H},length=Math.hypot(end.x-start.x,end.y-start.y)||1;return {start,end,v:{x:(end.x-start.x)/length,y:(end.y-start.y)/length}};};
   function setLabel(ms,opacity,still,record){
     const {start,end,v}=arrowGeometry(record);let n={x:-v.y,y:v.x};
     if(Math.abs(v.y)<.35)n={x:0,y:(start.y+end.y)/2>92?-1:1};else if(n.x<0)n={x:-n.x,y:-n.y};
-    const center=mix(start,end,.42),bw=82,bh=27,offset=Math.max(33,Math.abs(n.x)*bw/2+Math.abs(n.y)*bh/2+10);
+    const center=mix(start,end,.42),bw=82*sizeScale,bh=27*sizeScale,offset=Math.max(33*sizeScale,Math.abs(n.x)*bw/2+Math.abs(n.y)*bh/2+10*sizeScale);
     const lx=clamp(center.x+n.x*offset-bw/2,10,W-bw-10),ly=clamp(center.y+n.y*offset-bh/2,42,H-bh-36),enter=still?1:ease((ms-650)/260);
     label.textContent='こっち！';label.style.left=lx+'px';label.style.top=ly+'px';label.style.width=bw+'px';label.style.opacity=opacity*enter;
-    label.style.transform='translateY('+((1-enter)*5)+'px)';
+    label.style.transform='translateY('+((1-enter)*5*sizeScale)+'px)';
+    if(sizeScale!==1)Object.assign(label.style,{height:bh+'px',fontSize:14*sizeScale+'px',padding:4*sizeScale+'px '+8*sizeScale+'px',borderRadius:7*sizeScale+'px'});
   }
 function draw(ms){
   const c=fx.getContext('2d');
@@ -35,10 +36,10 @@ function draw(ms){
   const top=still?1:smooth((age-820)/280),bottom=still?1:smooth((age-950)/290);
   const settle=still?1:clamp((age-1140)/330,0,1);
   const quiet=still?1:1+.035*Math.sin(settle*Math.PI*2)*(1-settle);
-  const head=Math.min(18,length*.27),spread=head*.53*quiet;
+  const head=Math.min(18,length*.27)*sizeScale,spread=head*.53*quiet;
   const headErase=still?0:smooth((elapsed-3650)/330);
   const wing=(side,amount)=>({x:end.x-v.x*head*amount+n.x*side*spread*amount,y:end.y-v.y*head*amount+n.y*side*spread*amount});
-  c.save();c.globalAlpha=opacity;c.strokeStyle=palette.color;c.lineWidth=2.4;c.lineCap='round';c.lineJoin='round';c.beginPath();
+  c.save();c.globalAlpha=opacity;c.strokeStyle=palette.color;c.lineWidth=2.4*sizeScale;c.lineCap='round';c.lineJoin='round';c.beginPath();
   if(drawn>erased){
     const a=mix(start,end,erased),b=drawn>=1?end:mix(start,end,drawn);
     c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);

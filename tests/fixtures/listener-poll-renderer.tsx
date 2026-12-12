@@ -12,10 +12,10 @@ import '../../src/renderer/styles.css';
 
 const data: PollManagementSnapshot = {
   instance: 'render-fixture', revision: 1, available: true, error: null,
-  draft: { question: '次の配信で一緒に楽しむ企画は？', options: ['ゲームを遊ぶ', 'みんなで雑談'], durationMinutes: 5 },
+  draft: { question: '次の配信は何にする？', options: ['ゲームを遊ぶ', 'みんなで雑談'], durationMinutes: 5 },
   appearance: { fontSize: 28, color: '#ffffff', background: '#142032' },
   publication: { status: 'online', url: `https://${'a'.repeat(26)}.srv.us/`, message: '' },
-  current: { id: 'fixture-poll', question: '次の配信で一緒に楽しむ企画は？', options: ['ゲームを遊ぶ', 'みんなで雑談'], counts: [12, 8], startedAt: 0, endsAt: null, closedAt: null, closeReason: null, resultsVisible: true }, history: [],
+  current: { id: 'fixture-poll', question: '次の配信は何にする？', options: ['ゲーム実況', '雑談', 'お絵かき', '作業配信'], counts: [25, 12, 8, 4], startedAt: 0, endsAt: null, closedAt: null, closeReason: null, resultsVisible: true }, history: [],
 };
 const request = async (action?: string, body?: unknown) => {
   if (action === 'draft') data.draft = body as PollDraft;
@@ -33,13 +33,17 @@ class FixtureEvents {
 }
 Object.defineProperty(window, 'EventSource', { value: FixtureEvents });
 window.fetch = async () => new Response(JSON.stringify({ state: publicState(), ballot: null, cookieReady: true }));
-interface Harness { update(theme: ManagementThemeId, text: ManagementTextSizeId): void; clear(): void; mode(mode: 'management' | 'listener' | 'overlay'): void }
+interface Harness { finish(): void; update(theme: ManagementThemeId, text: ManagementTextSizeId): void; clear(): void; mode(mode: 'management' | 'listener' | 'overlay'): void }
 declare global { interface Window { pollLayoutHarness: Harness } }
 function Harness() {
   const [theme, setTheme] = useState<ManagementThemeId>('ocean'), [textSize, setTextSize] = useState<ManagementTextSizeId>('medium');
   const [notice, setNotice] = useState<{ message: string; tone: 'success' | 'error' }>();
   const [mode, setMode] = useState<'management' | 'listener' | 'overlay'>('management');
-  useEffect(() => { window.pollLayoutHarness = { update: (theme, text) => { setTheme(theme); setTextSize(text); }, clear: () => setNotice(undefined), mode: setMode }; }, []);
+  useEffect(() => { window.pollLayoutHarness = { finish: () => {
+    const poll = data.current!;
+    poll.closedAt = new Date(2026, 10, 24, 21, 30).getTime(); poll.closeReason = 'manual'; poll.resultsVisible = false;
+    data.history = [poll, { ...poll, id: 'previous', question: '次はどのマップで遊ぶ？' }]; data.revision++;
+  }, update: (theme, text) => { setTheme(theme); setTextSize(text); }, clear: () => setNotice(undefined), mode: setMode }; }, []);
   useLayoutEffect(() => { document.body.className = mode === 'listener' ? 'poll-document' : ''; }, [mode]);
   if (mode === 'listener') return <ListenerPollPage/>;
   if (mode === 'overlay') return <PollOverlayPage/>;

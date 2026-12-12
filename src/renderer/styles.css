@@ -226,6 +226,7 @@ html:has(.overlay-comments), body:has(.overlay-comments), #root:has(.overlay-com
   line-height: var(--cm-line-height, 1.55);
 }
 .overlay-comments .emote { height: var(--cm-emote-height, 1.45em); max-width: 100%; object-fit: contain; }
+:where(.clock-overlay > .obs-clock) { zoom: var(--clock-page-zoom, 1); }
 .speech-recognition-overlay { width: 100vw; height: 100vh; padding: 12px; display: flex; align-items: flex-end; justify-content: flex-start; overflow: hidden; background: transparent; }
 .speech-recognition-overlay-text { max-width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 .text-effects-overlay { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: transparent; pointer-events: none; }

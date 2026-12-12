@@ -25,6 +25,7 @@ import { defaultManagementTheme, isManagementTheme } from '../../../shared/manag
 import { defaultManagementTextSize, isManagementTextSize } from '../../../shared/management-text-size';
 import { defaultSpeechOverlayAppearance, validateObsDesign } from '../../../shared/obs-design';
 import { validateSavedObsDesigns } from '../../../shared/saved-obs-designs';
+import { validateObsClockSettings } from '../../../shared/obs-clock-settings';
 
 export function createDefaultSettings(): AppSettings {
   return {
@@ -97,6 +98,7 @@ export function validateSettingsSection<K extends SettingsSection>(
       return {
         port,
         ...optionalSavedDesigns(value.obsSavedDesigns),
+        ...optionalObsClock(value.obsClock),
         ...(value.obsDesignWindow === undefined ? {} : { obsDesignWindow: windowBounds(value.obsDesignWindow, 'OBSデザイン編集') }),
         managementTheme,
         managementTextSize,
@@ -413,6 +415,12 @@ function optionalSavedDesigns(value: unknown) {
   if (value === undefined) return {};
   try { return { obsSavedDesigns: validateSavedObsDesigns(value) }; }
   catch (error) { throw new ValidationError(error instanceof Error ? error.message : '保存したデザインを確認してください。'); }
+}
+
+function optionalObsClock(value: unknown) {
+  if (value === undefined) return {};
+  try { return { obsClock: validateObsClockSettings(value) }; }
+  catch (error) { throw new ValidationError(error instanceof Error ? error.message : '日時表示の設定を確認してください。'); }
 }
 
 export function validateSimpleCharacterMotionSettings(

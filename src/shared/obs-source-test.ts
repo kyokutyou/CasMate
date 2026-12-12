@@ -34,4 +34,8 @@ export interface ObsTestDisplay {
   expiresAt: number;
   data: ObsTestDisplayData;
 }
+export type ObsTestOverlay = ObsTestDisplayData['kind'];
+export function isObsTestOverlay(value: unknown): value is ObsTestOverlay {
+  return value === 'comments' || value === 'speech' || value === 'effects' || value === 'character';
+}
 export interface ObsTestDisplaySnapshot { revision: number; display: ObsTestDisplay | null }

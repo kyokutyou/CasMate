@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isObsTestOverlay, type ObsTestOverlay } from '../../shared/obs-source-test';
 import type { AppSettings } from '../../shared/types';
 import type { ObsTestDisplay, ObsTestDisplayData, ObsTestDisplaySnapshot, ObsSourceTestRequest, ObsSourceTestContext, ObsSourceTestState, ObsSourceTestOperation } from '../../shared/obs-source-test';
 import { ObsControlHttpError, type ObsSourceLease } from './obs-control-controller';
@@ -97,11 +98,9 @@ export class ObsSourceTestController {
   }
   async shutdown(): Promise<void> { this.shuttingDown = true; if (this.job) { this.job.cancelRequested = true; await this.finish(this.job); } }
 
-  private async data(request: ObsSourceTestRequest): Promise<ObsTestDisplayData> {
+  private async data(request: SupportedTestRequest): Promise<ObsTestDisplayData> {
     const settings = this.options.settings();
     switch (request.target.overlay) {
-      case 'reactions': throw failure(400, 'OBS_TEST_UNSUPPORTED_TARGET', 'リアクションの設定で表示を確認してください。');
-      case 'poll': throw failure(400, 'OBS_TEST_UNSUPPORTED_TARGET', '投票の設定でお題と結果の表示を確認してください。');
       case 'comments': return { kind: 'comments', appearance: structuredClone(settings.commentOverlay) };
       case 'speech': {
         const { fontFamily, fontSizePx, textColor, backgroundColor, paddingPx, borderRadiusPx, design } = settings.speechRecognitionOverlay;
@@ -130,11 +129,13 @@ export class ObsSourceTestController {
   }
   private publish(): void { this.revision++; this.options.onState?.(this.view()); }
 }
-function parseRequest(value: unknown): ObsSourceTestRequest {
+type SupportedTestRequest = ObsSourceTestRequest & { target: { kind: 'overlay'; overlay: ObsTestOverlay } };
+function parseRequest(value: unknown): SupportedTestRequest {
   const parsed = parseObsSourceAddRequest(value);
   if (!parsed.inputUuid || parsed.retryOperationId || !value || typeof value !== 'object' || Object.keys(value).length !== 4) throw failure(400, 'OBS_TEST_INVALID_REQUEST', '対象・コレクション・シーン・ソースを選択してください。');
   if (parsed.target.kind !== 'overlay') throw failure(400, 'OBS_TEST_UNSUPPORTED_TARGET', 'スマホ映像はスマホで送信を開始し、OBSで確認してください。');
-  return { target: parsed.target, collection: parsed.collection, sceneUuid: parsed.sceneUuid, inputUuid: parsed.inputUuid };
+  if (!isObsTestOverlay(parsed.target.overlay)) throw failure(400, 'OBS_TEST_UNSUPPORTED_TARGET', 'この表示はOBS上で確認してください。');
+  return { target: { kind: 'overlay', overlay: parsed.target.overlay }, collection: parsed.collection, sceneUuid: parsed.sceneUuid, inputUuid: parsed.inputUuid };
 }
 function failure(status: number, code: string, message: string) { return new ObsSourceRegistrationError(status, code, message); }
 function userMessage(error: unknown): string { return error instanceof ObsSourceRegistrationError ? error.message : 'テスト送信の結果を確認できません。OBS接続と対象を確認してください。'; }

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { ObsCommentDesign, ObsSpeechDesign } from '../../shared/obs-design';
-import type { SavedObsDesignCollection } from '../../shared/saved-obs-designs';
+import type { ApplicationDesign } from '../../shared/obs-design';
+import type { SavedDesignCollection } from '../../shared/saved-obs-designs';
 import { savedObsDesignLimit } from '../../shared/saved-obs-designs';
-import type { Target } from './model';
+import type { ObsDesignTarget } from '../../shared/obs-design-bridge';
 import { DesignThumbnail } from './PresetCards';
+import { ClockThumbnail } from './ClockPreview';
 
-export type SavedDesignOperation = { kind: 'add'; body: { id: string; design: ObsCommentDesign | ObsSpeechDesign } } | { kind: 'remove'; id: string };
+export type SavedDesignOperation = { kind: 'add'; body: { id: string; design: ApplicationDesign } } | { kind: 'remove'; id: string };
 export function SavedDesigns({ target, design, collection, invalid, operate, onApply, onPending, onNotice, navigation, showSaved }: {
   navigation: ReactNode; showSaved: boolean;
-  target: Target; design: ObsCommentDesign | ObsSpeechDesign; collection: SavedObsDesignCollection;
+  target: ObsDesignTarget; design: ApplicationDesign; collection: SavedDesignCollection<ApplicationDesign>;
   invalid(): boolean; operate(operation: SavedDesignOperation): Promise<unknown>;
-  onApply(design: ObsCommentDesign | ObsSpeechDesign): void; onPending(pending: boolean): void; onNotice(message: string): void;
+  onApply(design: ApplicationDesign): void; onPending(pending: boolean): void; onNotice(message: string): void;
 }) {
   const [task, setTask] = useState<SavedDesignOperation | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,7 +55,9 @@ export function SavedDesigns({ target, design, collection, invalid, operate, onA
     <div className="saved-design-list" role="group" aria-label="保存した見本">
       {collection.items.length === 0 && <p className="saved-design-empty">まだ保存したデザインはありません。</p>}
       {collection.items.map(item => <div className="saved-design-item" key={item.id} data-saved-design={item.id}>
-        <div className="preset-card"><button type="button" className="saved-design-choice" aria-label={`保存${item.number}に戻す`} aria-disabled={blocked} onClick={() => { if (working.current || blocked) return; setError(''); onApply(structuredClone(item.design)); }}><span>保存{item.number}<small>{item.design.style.fontSize}px · {item.design.style.fontFamily || '標準フォント'}</small></span></button><DesignThumbnail target={target} application design={item.design}/></div>
+        <div className="preset-card"><button type="button" className="saved-design-choice" aria-label={`保存${item.number}に戻す`} aria-disabled={blocked} onClick={() => { if (working.current || blocked) return; setError(''); onApply(structuredClone(item.design)); }}><span>保存{item.number}<small>{item.design.style.fontSize}px · {item.design.style.fontFamily || '標準フォント'}</small></span></button>
+          {'layout' in item.design ? <ClockThumbnail design={item.design}/> : target !== 'clock' && <DesignThumbnail target={target} application design={item.design}/>}
+        </div>
         <button type="button" className="saved-design-delete" aria-label={`保存${item.number}を削除`} aria-disabled={blocked} onClick={() => { if (!working.current && !blocked) void run({ kind: 'remove', id: item.id }); }}>削除</button>
       </div>)}
     </div>

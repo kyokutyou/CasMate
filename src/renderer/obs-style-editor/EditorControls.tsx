@@ -56,8 +56,8 @@ function ShadowControls({ label, shadow, onChange, ...gesture }: { label: string
   </section>;
 }
 
-export function AdvancedControls({ target, document: state, onPatch, hideLineHeight = false, ...gesture }: { target: Target; document: EditorDocument; onPatch: (patch: DesignPatch) => void; hideLineHeight?: boolean } & GestureProps) {
-  const design = state.designs[target];
+export function AdvancedControls({ source, onPatch, hideLineHeight = false, ...gesture }: { source: CommonDesign | CommentDesign; onPatch: (patch: DesignPatch) => void; hideLineHeight?: boolean } & GestureProps) {
+  const design = source;
   return <details className="advanced-controls"><summary><span>詳細なデザイン</span><span className="summary-hint">枠線・影・縁取り</span></summary>
     <div className="details-body">
       {!hideLineHeight && <NumericControl label="行間" value={design.lineHeight} min={1} max={3} step={0.05} unit="倍" {...gesture} onChange={(lineHeight) => onPatch({ lineHeight })} />}
@@ -77,10 +77,10 @@ export function AdvancedControls({ target, document: state, onPatch, hideLineHei
         </fieldset>
       </section>
       <ShadowControls label="ボックスの影" shadow={design.cardShadow} {...gesture} onChange={(cardShadow) => onPatch({ cardShadow })} />
-      {target === 'comments' && <section className="effect-section">
-        <ToggleControl label="サービス別のバッジ背景色" checked={state.designs.comments.serviceColorsEnabled} onChange={(serviceColorsEnabled) => onPatch({ serviceColorsEnabled })} />
-        <fieldset disabled={!state.designs.comments.serviceColorsEnabled} className="effect-fields">
-          {sources.map(([source, label]) => <ColorControl editableHex={gesture.compact} revision={gesture.revision} key={source} label={`${label}の背景色`} value={state.designs.comments.badgeColors[source]} onChange={(color) => onPatch({ badgeColors: { ...state.designs.comments.badgeColors, [source]: color } })} />)}
+      {'serviceColorsEnabled' in design && <section className="effect-section">
+        <ToggleControl label="サービス別のバッジ背景色" checked={design.serviceColorsEnabled} onChange={(serviceColorsEnabled) => onPatch({ serviceColorsEnabled })} />
+        <fieldset disabled={!design.serviceColorsEnabled} className="effect-fields">
+          {sources.map(([source, label]) => <ColorControl editableHex={gesture.compact} revision={gesture.revision} key={source} label={`${label}の背景色`} value={design.badgeColors[source]} onChange={(color) => onPatch({ badgeColors: { ...design.badgeColors, [source]: color } })} />)}
         </fieldset>
       </section>}
     </div>

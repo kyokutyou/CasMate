@@ -286,6 +286,7 @@ export interface MobileSpeechState {
 
 export interface ApplicationSettings {
   obsSavedDesigns?: import('./saved-obs-designs').SavedObsDesigns;
+  obsClock?: import('./obs-clock-settings').ObsClockSettings;
   obsDesignWindow?: WindowBounds;
   port: number;
   managementTheme?: import('./management-theme').ManagementThemeId;

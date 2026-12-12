@@ -117,7 +117,7 @@ it('古い取得応答を無視し、候補なし・取得失敗から再確認�
   p.api = { ...p.api, obsSourceContextRevision: 1 };
   vi.mocked(p.api.obsSourceContext).mockResolvedValueOnce(obsRegistrationContext());
   view.rerender(<ObsOverlayTestPanel {...p}/>);
-  await waitFor(() => expect(screen.getByLabelText('OBS表示テストの状態')).toHaveTextContent('OBSにソースを追加'));
+  await waitFor(() => expect(screen.getByLabelText('OBS表示テストの状態')).toHaveTextContent('対象の設定画面末尾の「OBSに追加」'));
   await act(async () => finish({ ...obsRegistrationContext(), candidates: [{ uuid: 'old', name: '古い候補' }], presentInputUuids: ['old'] }));
   expect(screen.queryByRole('option', { name: /古い候補/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'OBSソースを再確認' })); await ready();

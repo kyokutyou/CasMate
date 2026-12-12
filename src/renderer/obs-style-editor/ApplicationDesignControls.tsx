@@ -1,13 +1,14 @@
 import type { ObsCommentDesign, ObsSpeechDesign } from '../../shared/obs-design';
+import { defaultClockDesign, type ClockDesign } from '../../shared/obs-clock';
 import type { CommentDesign, SpeechDesign } from './model';
 import { FontControls } from './EditorControls';
 import { ColorControl, NumericControl, SelectControl, ToggleControl } from './controls';
 
 type StylePatch = Partial<CommentDesign & SpeechDesign>;
-type OuterPatch = Partial<ObsCommentDesign & ObsSpeechDesign>;
+type OuterPatch = Partial<ObsCommentDesign & ObsSpeechDesign & ClockDesign>;
 
 export function ApplicationDesignControls({ design, fonts, fontBusy, fontStatus, onRefreshFonts, onPatchStyle, onPatchOuter, revision, onBegin, onEnd }: {
-  design: ObsCommentDesign | ObsSpeechDesign; fonts: string[]; fontBusy: boolean; fontStatus: string;
+  design: ObsCommentDesign | ObsSpeechDesign | ClockDesign; fonts: string[]; fontBusy: boolean; fontStatus: string;
   onRefreshFonts(): void; onPatchStyle(patch: StylePatch): void; onPatchOuter(patch: OuterPatch): void;
   revision: number; onBegin(): void; onEnd(): void;
 }) {
@@ -16,6 +17,18 @@ export function ApplicationDesignControls({ design, fonts, fontBusy, fontStatus,
   const numeric = (label: string, key: 'fontSize' | 'backgroundOpacity' | 'paddingY' | 'paddingX' | 'radius' | 'lineHeight', min: number, max: number, unit = 'px', step = 1) =>
     <NumericControl label={label} value={style[key]} min={min} max={max} unit={unit} step={step} {...gesture} onChange={value => onPatchStyle({ [key]: value })}/>;
   const color = (label: string, key: 'textColor' | 'backgroundColor') => <ColorControl label={label} value={style[key]} editableHex revision={revision} onChange={value => onPatchStyle({ [key]: value })}/>;
+  if ('layout' in design && design.animation) {
+    const baseSize = defaultClockDesign.style.fontSize;
+    return <section className="design-adjust-group" aria-label="サイズ・配置">
+      <h3>サイズ・配置</h3>
+      <div className="control-pair">
+        <NumericControl label="時計全体の表示倍率" value={Math.round(style.fontSize / baseSize * 100)}
+          min={Math.round(8 / baseSize * 100)} max={Math.round(200 / baseSize * 100)} unit="%" {...gesture}
+          onChange={percent => onPatchStyle({ fontSize: Math.max(8, Math.min(200, percent * baseSize / 100)) })}/>
+        <NumericControl label="外周の余白" value={style.edge} min={0} max={64} unit="px" {...gesture} onChange={edge => onPatchStyle({ edge })}/>
+      </div>
+    </section>;
+  }
   return <>
     <section className="design-adjust-group" aria-label="文字">
       <h3>文字</h3>
@@ -25,15 +38,20 @@ export function ApplicationDesignControls({ design, fonts, fontBusy, fontStatus,
       </div>
       <details className="design-font-help"><summary>フォントについて</summary><p>フォントはこのPCとOBSのPCに必要です。未インストールの場合は代替フォントになります。</p></details>
       <div className="control-pair">
-        {numeric('文字サイズ', 'fontSize', 8, 200)}
+        {numeric('layout' in design ? '時刻の文字サイズ' : '文字サイズ', 'fontSize', 8, 200)}
         <SelectControl label="文字の太さ" value={String(style.fontWeight)} onChange={value => onPatchStyle({ fontWeight: Number(value) as CommentDesign['fontWeight'] })}>
           <option value="400">標準（400）</option><option value="500">中間（500）</option><option value="600">やや太い（600）</option><option value="700">太い（700）</option>
         </SelectControl>
       </div>
       <div className="control-pair">
-        {color('文字色', 'textColor')}
-        <NumericControl label="文字の不透明度" value={design.textOpacity} min={0} max={100} unit="%" {...gesture} onChange={textOpacity => onPatchOuter({ textOpacity })}/>
+        {color('layout' in design ? '時刻の文字色' : '文字色', 'textColor')}
+        {'textOpacity' in design && <NumericControl label="文字の不透明度" value={design.textOpacity} min={0} max={100} unit="%" {...gesture} onChange={textOpacity => onPatchOuter({ textOpacity })}/>}
+        {'layout' in design && <SelectControl label="日付と時刻の並び" value={design.layout} onChange={value => onPatchOuter({ layout: value === 'row' ? 'row' : 'column' })}><option value="column">2段</option><option value="row">横並び</option></SelectControl>}
       </div>
+      {'layout' in design && <div className="control-pair">
+        <NumericControl label="日付の文字サイズ" value={design.dateFontSize} min={8} max={200} unit="px" {...gesture} onChange={dateFontSize => onPatchOuter({ dateFontSize })}/>
+        <ColorControl label="日付の文字色" value={design.dateColor} editableHex revision={revision} onChange={dateColor => onPatchOuter({ dateColor })}/>
+      </div>}
     </section>
     <section className="design-adjust-group" aria-label="背景">
       <h3>背景</h3>

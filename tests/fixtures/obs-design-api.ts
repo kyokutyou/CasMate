@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { AppSnapshot } from '../../src/shared/types';
 import { validateObsDesign } from '../../src/shared/obs-design';
+import { validateClockDesign } from '../../src/shared/obs-clock';
+import { defaultObsClockSettings } from '../../src/shared/obs-clock-settings';
 import { addSavedObsDesign, emptySavedObsDesigns, removeSavedObsDesign } from '../../src/shared/saved-obs-designs';
 import type { ObsSourceTarget } from '../../src/shared/obs-source-registration';
 import type { ObsSourceTestRequest } from '../../src/shared/obs-source-test';
@@ -36,6 +38,16 @@ export function useApplicationState() {
     const waiting = gate; gate = undefined;
     if (waiting) await waiting;
     if (failure) { const message = failure; failure = ''; throw new Error(message); }
+    if (_path === '/api/obs-design/clock' && _method === 'PUT') {
+      const design = validateClockDesign(value);
+      flushSync(() => setSnapshot(current => {
+        const application = current.settings.application;
+        const obsClock = { ...(application.obsClock ?? defaultObsClockSettings()), design };
+        return { ...current, settingsRevision: current.settingsRevision + 1,
+          settings: { ...current.settings, application: { ...application, obsClock } } };
+      }));
+      return {};
+    }
     const section = _path.includes('comments') ? 'commentOverlay' : 'speechRecognitionOverlay';
     const target = section === 'commentOverlay' ? 'comments' : 'speech';
     flushSync(() => setSnapshot(current => {

@@ -260,6 +260,7 @@ export class ObsControlController {
     if (collectionChanging()) throw new Error('BUSY');
     const valid = () => this.connection === connection && currentRevision() === revision && this.settings().enabled && !collectionChanging();
     const allowed = new Set(['GetSceneCollectionList', 'GetSceneList', 'GetCurrentProgramScene', 'GetSceneItemList', 'GetGroupSceneItemList', 'GetVersion', 'GetSourceScreenshot', 'GetVideoSettings', 'GetInputSettings', 'GetSourceFilterList']);
+    if (scope === 'reaction') allowed.add('GetSceneItemTransform');
     return { valid,
       request: async (type, data) => {
         if (!allowed.has(type)) throw new Error('OBS_READ_ONLY');

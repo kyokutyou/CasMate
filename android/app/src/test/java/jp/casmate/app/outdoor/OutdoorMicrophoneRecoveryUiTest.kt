@@ -107,5 +107,25 @@ class OutdoorMicrophoneRecoveryUiTest {
         ui.onNodeWithText("マイク入力を再開しました").assertExists()
     }
 
+    @Test fun aNewTransmissionDoesNotReportRecoveryFromThePreviousOne() {
+        val state = mutableStateOf(lost())
+        ui.setContent { CasMateTheme(AppearanceMode.LIGHT) {
+            Surface(Modifier.width(320.dp).height(760.dp)) {
+                OutdoorMicrophoneRecovery(state.value, null) {}
+            }
+        } }
+        val recovery = ui.onNodeWithTag("マイク復旧状態")
+        val original = recovery.fetchSemanticsNode().boundsInRoot
+        val success = ui.onNodeWithText("マイク入力を再開しました")
+        ui.runOnIdle { state.value = state.value.copy(inputLost = false, error = "NONE") }
+        success.assertExists()
+        ui.runOnIdle { state.value = OutdoorState() }
+        success.assertDoesNotExist()
+        ui.runOnIdle { state.value = OutdoorState(active = true, status = "sending", inputLost = false) }
+        success.assertDoesNotExist()
+        ui.onNodeWithTag("マイク入力再開").assertIsNotEnabled()
+        assertEquals(original, recovery.fetchSemanticsNode().boundsInRoot)
+    }
+
     private fun lost() = OutdoorState(active = true, status = "sending", inputLost = true, error = "INPUT_LOST")
 }
