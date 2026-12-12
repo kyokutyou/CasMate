@@ -1,6 +1,6 @@
 import { createDefaultSettings } from '../../src/main/core/settings';
 import type { AppSnapshot } from '../../src/shared/types';
-import type { ObsSourceContext, ObsSourceOperation, ObsSourceTarget } from '../../src/shared/obs-source-registration';
+import { obsOverlayDefinitions, type ObsSourceContext, type ObsSourceOperation, type ObsSourceTarget } from '../../src/shared/obs-source-registration';
 import { smartphoneMobileState, smartphoneView } from './smartphone-view';
 
 export function obsRegistrationSnapshot(): AppSnapshot {
@@ -23,7 +23,7 @@ export function obsRegistrationSnapshot(): AppSnapshot {
 }
 
 export function obsRegistrationContext(target: ObsSourceTarget = { kind: 'overlay', overlay: 'comments' }): ObsSourceContext {
-  return { target, title: target.kind === 'overlay' ? { comments: 'コメント', speech: '音声認識', character: 'キャラクター', effects: '文字演出' }[target.overlay] : 'スマホA・家庭内LAN',
+  return { target, title: target.kind === 'overlay' ? obsOverlayDefinitions[target.overlay].title : 'スマホA・家庭内LAN',
     collection: '配信', scenes: [{ uuid: 'scene-other', name: '待機' }, { uuid: 'scene-live', name: '本番' }],
     currentSceneUuid: 'scene-live', canvas: { width: 1920, height: 1080 }, candidates: [], presentInputUuids: [], incompatible: [] };
 }

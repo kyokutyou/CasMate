@@ -11,6 +11,7 @@ const sources = [
   { id: 'effects', title: '文字演出', description: '反応ワードに合わせて、文字や絵文字を降らせます。', path: '/overlay/text-effects' },
   { id: 'poll', title: 'リスナー投票', description: 'お題と、公開した投票結果を表示。', path: '/overlay/poll' },
   { id: 'reactions', title: 'リスナーリアクション', description: 'ここ見て！・ハート・拍手を表示。', path: '/overlay/reactions' },
+  { id: 'clock', title: '日時', description: '配信PCの現在の日付・時刻を表示。', path: '/overlay/clock' },
 ] as const;
 const browserLinks = [{ title: '管理画面', path: '' }, { title: 'コメント一覧', path: '/comments' }];
 interface Props {
@@ -50,7 +51,7 @@ export function ObsUrlsPanel({ baseUrl, registrationWarning, onRegisterSource, o
       }}><span aria-hidden="true">＋</span>OBSに追加</button>{copyButton(source.title, source.path)}</div>
     </article>)}</section>
     <div className="obs-urls-extras">
-      <details ref={guide} id={`${id}-manual-guide`} className="obs-urls-guide"><summary><span>手動でOBSに追加する<small>URLを貼り付ける手順</small></span><span aria-hidden="true"/></summary><div className="obs-urls-detail-body">{sources.map(source => <div className="obs-urls-browser-row" key={source.id}><div><strong>{source.title}</strong><code>{urlFor(source.path)}</code></div></div>)}<ol><li><b>1</b><span>OBSの「ソース」で <strong>＋ → ブラウザ</strong> を選ぶ</span></li><li><b>2</b><span>名前を付け、<strong>URL欄に貼り付ける</strong></span></li><li><b>3</b><span>幅・高さを表示範囲に合わせ、<strong>OK</strong> を押す</span></li></ol><p>幅・高さは配信レイアウトに合わせて調整してください。</p></div></details>
+      <details ref={guide} id={`${id}-manual-guide`} className="obs-urls-guide"><summary><span>手動でOBSに追加する<small>URLを貼り付ける手順</small></span><span aria-hidden="true"/></summary><div className="obs-urls-detail-body">{sources.map(source => <div className="obs-urls-browser-row" key={source.id}><div><strong>{source.title}</strong><code>{urlFor(source.path)}</code></div></div>)}<ol><li><b>1</b><span>OBSの「ソース」で <strong>＋ → ブラウザ</strong> を選ぶ</span></li><li><b>2</b><span>名前を付け、<strong>URL欄に貼り付ける</strong></span></li><li><b>3</b><span>幅・高さを表示範囲に合わせ、<strong>OK</strong> を押す</span></li></ol><p>日時を画面右上に表示するには、幅・高さをOBSの基本キャンバスと同じ値にします。</p></div></details>
       <details><summary><span>ブラウザで使う画面<small>管理画面・コメント一覧</small></span><span aria-hidden="true"/></summary><div className="obs-urls-detail-body">{browserLinks.map(link => <div className="obs-urls-browser-row" key={link.title}><div><strong>{link.title}</strong><code>{urlFor(link.path)}</code></div><div className="obs-urls-actions">{copyButton(link.title, link.path)}<button type="button" className="secondary small" aria-label={`${link.title}をブラウザで開く`} onClick={() => window.open(urlFor(link.path), '_blank', 'noopener')}>開く ↗</button></div></div>)}</div></details>
     </div>
   </SettingsCard>;

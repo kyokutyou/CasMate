@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ObsSourceRequestRejected } from '../src/main/obs/obs-control-controller';
 import { obsOverlayDefinitions } from '../src/shared/obs-source-registration';
+import { clockSourceCss, compactClockCss, type ClockSourceSize } from '../src/shared/obs-clock';
 import { sourceSetup, deviceId, firstScene, secondScene, defaultTransform } from './fixtures/obs-source-registration';
 import type { SmartphoneNetwork } from '../src/shared/smartphone';
 
@@ -20,7 +21,7 @@ describe('OBSソース登録', () => {
     obs.currentScene = secondScene;
     expect(await controller.context(target)).toMatchObject({ presentInputUuids: [inputUuid] });
   });
-  it.each(Object.entries(obsOverlayDefinitions))('正式URLと基本キャンバスで%s表示を新規作成し保存値を確認する', async (overlay, definition) => {
+  it.each(Object.entries(obsOverlayDefinitions).filter(([key]) => key !== 'clock'))('正式URLと基本キャンバスで%s表示を新規作成し保存値を確認する', async (overlay, definition) => {
     const { controller, obs, states } = sourceSetup();
     const operation = await controller.add({ target: { kind: 'overlay', overlay }, collection: obs.collection, sceneUuid: firstScene });
     expect(operation).toMatchObject({ status: 'succeeded', result: 'created', phase: 'complete' });
@@ -32,6 +33,107 @@ describe('OBSソース登録', () => {
     expect(states.at(-1)).toMatchObject({ busy: false, lastOperation: { status: 'succeeded' } });
     expect(obs.occupied).toBe(false);
     expect(writes(obs).map(call => call.type)).toEqual(['CreateInput', 'SetSceneItemTransform']);
+  });
+
+  it('日時は実測した寸法で作成し、新しいシーンでも右上に等倍で共有する', async () => {
+    const { obs, add } = sourceSetup();
+    const target = { kind: 'overlay', overlay: 'clock' };
+    expect(await add({ target })).toMatchObject({ status: 'succeeded', result: 'created' });
+    expect(obs.inputs[0].settings).toMatchObject({ url: url.replace('comments', 'clock'), width: 944, height: 432 });
+    const transform = { alignment: 6, positionX: 1902, positionY: 20, boundsType: 'OBS_BOUNDS_NONE', scaleX: 0.25, scaleY: 0.25 };
+    expect(obs.scene(firstScene).items[0].transform).toMatchObject(transform);
+    obs.scene(firstScene).items[0].transform.positionX = 90;
+    obs.inputs[0].settings.css = String(obs.inputs[0].settings.css).replaceAll('\n', '\r\n') + '\r\nbody { margin: 0; }';
+    expect(await add({ target })).toMatchObject({ result: 'alreadyPresent' });
+    obs.currentScene = secondScene;
+    expect(await add({ target, sceneUuid: secondScene })).toMatchObject({ result: 'reused' });
+    expect(obs.scene(secondScene).items[0].transform).toMatchObject(transform);
+    expect(obs.scene(firstScene).items[0].transform.positionX).toBe(90);
+    expect(obs.inputs).toHaveLength(1);
+  });
+
+  it('計測失敗時は新規入力を書き込まず、旧時計の共有時は元のビューポートを保持する', async () => {
+    const { obs, add } = sourceSetup(undefined, async () => { throw new Error('timeout'); });
+    const target = { kind: 'overlay', overlay: 'clock' };
+    expect(await add({ target })).toMatchObject({ status: 'failed', errorCode: 'OBS_CLOCK_SIZE_UNAVAILABLE' });
+    expect(writes(obs)).toHaveLength(0);
+    const manual = obs.input('browser_source', { url: url.replace('comments', 'clock'), width: 1920, height: 1080 });
+    expect(await add({ target })).toMatchObject({ status: 'succeeded', result: 'reused', inputUuid: manual.uuid });
+    expect(manual.settings).toMatchObject({ width: 1920, height: 1080 });
+  });
+
+  it.each([false, true])('時計の計測中に同じ時計が追加されても書き込みを重複させない（既存入力=%s）', async hadInput => {
+    const target = { kind: 'overlay', overlay: 'clock' };
+    const settings = { url: url.replace('comments', 'clock'), css: clockSourceCss(4) };
+    const { obs, add } = sourceSetup(undefined, async () => {
+      const input = existing ?? obs.input('browser_source', settings);
+      obs.item(firstScene, input.uuid);
+      return { width: 236, height: 108, top: 20, right: 18 };
+    });
+    const existing = hadInput ? obs.input('browser_source', settings) : undefined;
+
+    expect(await add({ target })).toMatchObject({ status: 'succeeded', result: 'alreadyPresent' });
+    expect(writes(obs)).toHaveLength(0);
+    expect(obs.inputs).toHaveLength(1);
+    expect(obs.scene(firstScene).items).toHaveLength(1);
+  });
+
+  it('時計の計測中に共有候補が別のURLに変わった場合は追加しない', async () => {
+    const target = { kind: 'overlay', overlay: 'clock' };
+    const { obs, add } = sourceSetup(undefined, async () => {
+      input.settings.url = url;
+      return { width: 236, height: 108, top: 20, right: 18 };
+    });
+    const input = obs.input('browser_source', { url: url.replace('comments', 'clock'), css: clockSourceCss(4) });
+
+    expect(await add({ target, inputUuid: input.uuid })).toMatchObject({ status: 'failed' });
+    expect(writes(obs)).toHaveLength(0);
+  });
+
+  it.each([[1300, 2], [2100, 1]])('横長の日時（幅%i）は描画倍率を%i倍に抑え、表示寸法を保つ', async (width, density) => {
+    const { obs, add } = sourceSetup(undefined, async () => ({ width, height: 200, top: 24, right: 24 }));
+    expect(await add({ target: { kind: 'overlay', overlay: 'clock' } })).toMatchObject({ status: 'succeeded' });
+    expect(obs.inputs[0].settings).toMatchObject({ width: width * density, height: 200 * density });
+    expect(obs.scene(firstScene).items[0].transform).toMatchObject({ scaleX: 1 / density, scaleY: 1 / density });
+  });
+
+  it.each([
+    { width: 600, height: 280, density: 2, pixels: [1200, 560] },
+    { width: 300, height: 140, density: 2, pixels: [600, 280] },
+    { width: 900, height: 420, density: 4 / 3, pixels: [1200, 560] },
+    { width: 1500, height: 700, density: 0.8, pixels: [1200, 560] },
+    { width: 901, height: 421, density: 560 / 421, pixels: [1199, 560] },
+  ])('アニメーション時計 $width×$height を上限内の整数画素で作り、シーン上の倍率と余白を保持する', async ({ width, height, density, pixels }) => {
+    const { obs, add } = sourceSetup(undefined, async () => ({ width, height, animated: true, top: 24, right: 36 }));
+    const target = { kind: 'overlay', overlay: 'clock' };
+    expect(await add({ target })).toMatchObject({ status: 'succeeded', result: 'created' });
+    expect(obs.inputs[0].settings).toMatchObject({ width: pixels[0], height: pixels[1], css: clockSourceCss(density) });
+    expect(obs.scene(firstScene).items[0].transform).toMatchObject({ alignment: 6, positionX: 1884, positionY: 24,
+      scaleX: 1 / density, scaleY: 1 / density, boundsType: 'OBS_BOUNDS_NONE' });
+  });
+
+  it('小数倍率で作成した時計は、静止デザインに変えた後も元の描画解像度と倍率で共有する', async () => {
+    let measured: ClockSourceSize = { width: 900, height: 420, animated: true, top: 24, right: 24 };
+    const { obs, add } = sourceSetup(undefined, async () => measured);
+    const target = { kind: 'overlay', overlay: 'clock' };
+    expect(await add({ target })).toMatchObject({ status: 'succeeded', result: 'created' });
+    const settings = structuredClone(obs.inputs[0].settings);
+    obs.scene(firstScene).items[0].transform.positionX = 310;
+    measured = { width: 236, height: 108, top: 32, right: 28 };
+    obs.currentScene = secondScene;
+    expect(await add({ target, sceneUuid: secondScene })).toMatchObject({ status: 'succeeded', result: 'reused' });
+    expect(obs.inputs).toHaveLength(1);
+    expect(obs.inputs[0].settings).toEqual(settings);
+    expect(obs.scene(firstScene).items[0].transform.positionX).toBe(310);
+    expect(obs.scene(secondScene).items[0].transform).toMatchObject({ scaleX: 0.75, scaleY: 0.75,
+      positionX: 1892, positionY: 32, alignment: 6, boundsType: 'OBS_BOUNDS_NONE' });
+  });
+
+  it('従来のコンパクト時計を共有するときは登録済みの1倍解像度で配置する', async () => {
+    const { obs, add } = sourceSetup();
+    obs.input('browser_source', { url: url.replace('comments', 'clock'), width: 236, height: 108, css: compactClockCss });
+    expect(await add({ target: { kind: 'overlay', overlay: 'clock' } })).toMatchObject({ result: 'reused' });
+    expect(obs.scene(firstScene).items[0].transform).toMatchObject({ scaleX: 1, scaleY: 1, positionX: 1902 });
   });
 
   it.each(['lan', 'tailscale', 'direct'] satisfies SmartphoneNetwork[])('送信前の%sメディアを固定入力・mpegts・非seekableで作成できる', async network => {

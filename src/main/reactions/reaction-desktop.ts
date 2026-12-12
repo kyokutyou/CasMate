@@ -94,8 +94,16 @@ export class NativeReactionDesktop implements ReactionDesktop {
   }
   prepare() {
     if (this.preparing) return this.preparing;
-    this.preparing = this.createWindow().finally(() => { this.preparing = null; });
-    return this.preparing;
+    const work = this.createWindow().finally(() => { if (this.preparing === work) this.preparing = null; });
+    this.preparing = work;
+    return work;
+  }
+  discardPendingPreparation() {
+    if (!this.preparing) return;
+    const pending = this.window;
+    this.preparing = null;
+    this.window = null;
+    if (pending && !pending.isDestroyed()) pending.destroy();
   }
   private async createWindow() {
     if (this.disposed) throw new Error('アプリを終了しています。');
@@ -104,8 +112,12 @@ export class NativeReactionDesktop implements ReactionDesktop {
     this.window = window; window.setAlwaysOnTop(true, 'screen-saver'); window.setIgnoreMouseEvents(true, { forward: true }); window.setContentProtection(true);
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); window.webContents.on('will-navigate', event => event.preventDefault());
     try { await window.loadURL(`${this.baseUrl()}/overlay/reactions?desktop=1`); }
-    catch { window.destroy(); this.window = null; throw new Error('PC表示を読み込めません。'); }
-    if (this.disposed) { window.destroy(); throw new Error('アプリを終了しています。'); }
+    catch {
+      if (this.window === window) this.window = null;
+      if (!window.isDestroyed()) window.destroy();
+      throw new Error('PC表示を読み込めません。');
+    }
+    if (this.window !== window || this.disposed) throw new Error('PC表示の準備を取り消しました。');
   }
   render(value: { x: number; y: number; width: number; height: number } | null) {
     const window = this.window; if (!window || window.isDestroyed()) return;

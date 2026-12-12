@@ -10,13 +10,13 @@ const categories = [
   ['コメント', [['sources', 'コメント取得'], ['commentFilter', 'コメントフィルター'], ['nextThread', '掲示板の次スレッド作成']]],
   ['音声・AI', [['commentSpeech', 'コメント読み上げ'], ['speechRecognition', '配信者音声認識'], ['aiListener', 'AIリスナー']]],
   ['表示・演出', [['textEffects', 'コメント文字演出'], ['character', 'キャラクター'], ['commentList', 'コメント一覧']]],
-  ['OBS', [['commentOverlay', 'OBSコメント表示'], ['speechRecognitionOverlay', 'OBS音声認識表示'], ['obsControl', 'OBS操作'], ['urls', 'OBSにソースを追加']]],
+  ['OBS', [['commentOverlay', 'OBSコメント表示'], ['speechRecognitionOverlay', 'OBS音声認識表示'], ['obsClock', 'OBS日時表示'], ['obsControl', 'OBS操作'], ['urls', 'OBSにソースを追加']]],
   ['スマホ連携', [['smartphone', 'スマホ連携']]],
   ['リスナー参加', [['listenerReactions', 'リスナーリアクション'], ['listenerPoll', 'リスナー投票']]],
   ['アプリ', [['application', 'アプリ設定']]],
 ] as const;
 
-it('設定の7分類に17の入口を重複なく並べ、移動した項目の警告も表示する', () => {
+it('設定の7分類に各編集先を重複なく並べ、移動した項目の警告も表示する', () => {
   render(<ManagementShell home={null} connected pcStatus={null} windows={null}
     warnings={[{ id: 'aiListener', message: '再開が必要です。' }, { id: 'obsControl', message: 'OBS接続を確認してください。' }]} activities={[]}>
     {null}

@@ -1,5 +1,6 @@
 // Shared marker geometry: source image percentages, never page/container margins.
 import { REACTION_POINT_INTENTS, validReactionPointIntent } from '../../../shared/reaction-point.ts';
+import { reactionSizeScale } from '../../../shared/listener-reactions.ts';
 import { createPointScene } from './point-scene.mjs';
 export function imagePoint(rect, clientX, clientY) {
   if (!(rect.width > 0 && rect.height > 0)) return null;
@@ -36,7 +37,7 @@ export function moveMarker(marker, x, y) {
   markerScenes.get(marker)?.move(x,y);
 }
 
-export function placeMarker(container, x, y, canvasWidth = 1920, { duration = 4000, variant = '', intent = 'look' } = {}) {
+export function placeMarker(container, x, y, canvasWidth = 1920, { duration = 4000, variant = '', intent = 'look', sizeScale = 1 } = {}) {
   scaleMarkerLayer(container, canvasWidth);
   while (container.childElementCount >= 10) container.firstElementChild.remove();
   const marker = document.createElement('div'); marker.className = 'point-marker';
@@ -48,7 +49,7 @@ export function placeMarker(container, x, y, canvasWidth = 1920, { duration = 40
   const body = document.createElement('span');body.className='point-label-body';body.textContent=label.textContent;label.replaceChildren(body);
   marker.append(dot, label); container.append(marker);
   if (variant) marker.classList.add(variant);
-  const scene=createPointScene(marker,container,canvasWidth,marker.dataset.intent,Math.max(0,4000-duration),duration===0);
+  const scene=createPointScene(marker,container,canvasWidth,marker.dataset.intent,Math.max(0,4000-duration),duration===0,reactionSizeScale(sizeScale));
   markerScenes.set(marker,scene);moveMarker(marker,x,y);scene.start();
   if (duration > 0) {
     const timer = setTimeout(() => marker.remove(), duration);

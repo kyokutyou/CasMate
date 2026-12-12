@@ -99,7 +99,7 @@ function ObsOverlaySourceTestPanel({ api, state, target, active, unsaved, invali
   const reason = !connected ? 'OBSに接続していません。「OBS操作」で接続を設定してください。'
     : unsaved || invalid ? '保存待ちまたは入力エラーがあります。入力を修正し、保存完了後にテストしてください。'
     : loading ? 'OBSソースを確認しています。' : error
-      || (!selection ? candidates.length > 1 ? '使用するOBSソースを選択してください。' : 'OBSで対象のシーンを開き、「OBSにソースを追加」から対象を追加してください。' : '');
+      || (!selection ? candidates.length > 1 ? '使用するOBSソースを選択してください。' : 'OBSで対象のシーンを開き、対象の設定画面末尾の「OBSに追加」から登録してください。' : '');
   return <section className="obs-overlay-test-panel" aria-label="OBSで表示を確認">
     <p>{target === 'comments' ? 'テストコメント1件を通常の受信処理へ送ります。表示・読み上げ・文字演出に反応し、履歴に残ります。AIリスナーには渡しません。' : '保存済みの設定でOBSへテスト表示を送ります。実際の表示はOBSで確認してください。'}</p>
     <div className="obs-overlay-test-source"><label htmlFor={id}>使用するOBSソース</label>

@@ -21,15 +21,20 @@ H.character = (ctx: CanvasRenderingContext2D, x: number, y: number, width: numbe
   ctx.drawImage(image, -width / 2, -width / 2, width, width); ctx.restore();
 };
 
+export function reactionStickerBackingSize(width: number, height: number, pixelRatio: number) {
+  const ratio = Math.min(pixelRatio || 1, 2, 4096 / Math.max(width, height), Math.sqrt(8388608 / (width * height)));
+  return { width: Math.max(1, Math.floor(width * ratio)), height: Math.max(1, Math.floor(height * ratio)) };
+}
+
 /** A removed canvas owns no live animation, including during async asset loading. */
-export function playReactionSticker(container: HTMLElement, event: ReactionEvent) {
+export function playReactionSticker(container: HTMLElement, event: ReactionEvent, testAnchor?: { x: number; y: number }) {
   const sticker = reactionSticker(event.sticker), age = reactionEventAge(event.at);
   const placement = event.stickerPlacement;
   if (!sticker || !validReactionRegion(placement) || !event.accepting || age === null || age >= sticker.duration || !container.clientWidth || !container.clientHeight) return;
   while (container.querySelectorAll('.reaction-sticker').length >= 3) container.querySelector('.reaction-sticker')?.remove();
   while (container.childElementCount >= 100) container.firstElementChild?.remove();
   const canvas = document.createElement('canvas'); canvas.className = 'reaction-sticker'; canvas.setAttribute('aria-label', sticker.name);
-  Object.assign(canvas.style, { position:'absolute', left:`${placement.x * 100}%`, top:`${placement.y * 100}%`, pointerEvents:'none' });
+  Object.assign(canvas.style, { position:'absolute', left:`${(testAnchor ? testAnchor.x - placement.width / 2 : placement.x) * 100}%`, top:`${(testAnchor ? testAnchor.y - placement.height / 2 : placement.y) * 100}%`, pointerEvents:'none' });
   container.append(canvas);
   let frame = 0, disposed = false;
   const dispose = () => { if (disposed) return; disposed = true; cancelAnimationFrame(frame); clearTimeout(timeout); observer.disconnect(); canvas.remove(); };
@@ -42,11 +47,11 @@ export function playReactionSticker(container: HTMLElement, event: ReactionEvent
     const width = container.clientWidth * placement.width;
     const height = container.clientHeight * placement.height;
     if (!width || !height) { dispose(); return; }
-    const dpr = Math.min(devicePixelRatio || 1, 2);
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
-      canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
+    const backing = reactionStickerBackingSize(width, height, devicePixelRatio);
+    if (canvas.width !== backing.width || canvas.height !== backing.height) {
+      canvas.width = backing.width; canvas.height = backing.height;
     }
+    canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
     const ctx = canvas.getContext('2d'); if (!ctx) { dispose(); return; }
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
     // A stale/missing frame may not describe this surface's aspect ratio. Fit

@@ -16,6 +16,7 @@ async function fixture() {
   const publication: PollPublicationState = { status: 'online', url: `https://${'a'.repeat(26)}.srv.us/`, message: '' };
   let failDraft = false;
   const request = vi.fn(async (action?: string, body?: unknown): Promise<PollManagementSnapshot> => {
+    if (action === 'publish') publication.status = 'online';
     if (action === 'draft') { if (failDraft) { failDraft = false; throw new Error('保存に失敗しました。'); } await polls.draft(body); }
     if (action === 'appearance') await polls.appearance(body);
     if (action === 'start') await polls.start();
@@ -25,9 +26,34 @@ async function fixture() {
     if (action === 'delete') await polls.delete((body as { id: string }).id);
     return { ...polls.view(), publication };
   });
-  return { polls, request, fail: () => { failDraft = true; } };
+  return { polls, request, publication, fail: () => { failDraft = true; } };
 }
 describe('poll management controls', () => {
+  it('keeps publication settings open and the publish button focused after publication', async () => {
+    const f = await fixture(); f.publication.status = 'off';
+    render(<ListenerPollPanel request={f.request} baseUrl="" onNotice={vi.fn()} onRegisterSource={vi.fn()}/>);
+    const button = await screen.findByRole('button', { name: '公開を開始' });
+    await waitFor(() => expect(button).toBeEnabled());
+    await act(async () => { button.focus(); fireEvent.click(button); });
+    expect(screen.getByLabelText('リスナー用URL')).toHaveValue(f.publication.url);
+    expect(button.closest('details')).toHaveAttribute('open');
+    expect(button).toHaveFocus();
+  });
+  it('confirms replacement of a saved draft and opens it after copying', async () => {
+    const f = await fixture();
+    await f.polls.start();
+    await f.polls.draft({ question: '準備中のお題', options: ['朝', '夜'], durationMinutes: null });
+    render(<ListenerPollPanel request={f.request} baseUrl="" onNotice={vi.fn()} onRegisterSource={vi.fn()}/>);
+    const copy = await screen.findByRole('button', { name: '下書きにコピー' });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(copy);
+    expect(f.polls.view().draft.question).toBe('準備中のお題');
+    confirm.mockReturnValue(true);
+    await act(async () => { fireEvent.click(copy); });
+    const question = screen.getByLabelText('お題');
+    expect(question.closest('details')).toHaveAttribute('open');
+    expect(question).toHaveValue('次の企画は？');
+  });
   it('saves drafts after 500ms, starts a frozen question, reveals and closes without changing reveal', async () => {
     const f = await fixture(), notice = vi.fn(); render(<ListenerPollPanel request={f.request} baseUrl="http://127.0.0.1:3000" onNotice={notice} onRegisterSource={vi.fn()}/>);
     await waitFor(() => expect(screen.getByRole('button', { name: '投票を開始', exact: true })).toBeEnabled());
@@ -37,10 +63,17 @@ describe('poll management controls', () => {
     await act(() => vi.advanceTimersByTimeAsync(1)); expect(f.polls.view().draft.question).toBe('保存したお題');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '投票を開始', exact: true })); });
     expect(f.polls.view().current?.question).toBe('保存したお題'); expect(f.polls.view().current?.resultsVisible).toBe(false);
+    const preview = within(screen.getByRole('region', { name: 'リスナーからの見え方' }));
+    expect(preview.queryByText(/合計/u)).toBeNull();
+    fireEvent.click(preview.getByRole('button', { name: /ゲーム/u }));
+    expect(preview.getByRole('button', { name: /ゲーム/u })).toHaveAttribute('aria-pressed', 'true');
+    expect(f.polls.view().current?.counts).toEqual([0, 0]);
+    expect(screen.getByLabelText('お題').closest('details')).toHaveAttribute('open');
     fireEvent.change(screen.getByLabelText('お題'), { target: { value: '次のお題' } }); await act(() => vi.advanceTimersByTimeAsync(500));
     expect(f.polls.view().current?.question).toBe('保存したお題');
     await act(async () => { fireEvent.click(screen.getByLabelText('投票ページとOBSに結果を公開')); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '締め切る', exact: true })); });
+    expect(preview.getByText('合計 0票')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '投票を締め切る', exact: true })); });
     expect(f.polls.view().current?.resultsVisible).toBe(true); expect(f.polls.view().history).toHaveLength(1);
     expect(notice).toHaveBeenCalledWith('投票を締め切りました。', 'success');
   });
@@ -56,14 +89,52 @@ describe('poll management controls', () => {
     fireEvent.click(within(section).getByRole('button', { name: '再保存' })); await act(() => vi.advanceTimersByTimeAsync(500));
     expect(f.polls.view().draft.question).toBe('残す入力'); expect(screen.queryByText('保存に失敗しました。')).not.toBeInTheDocument();
   });
+  it.each(['draft', 'appearance'] as const)('saves both edits when the %s autosave acquires the pending slot first', async first => {
+    const f = await fixture();
+    const held = Promise.withResolvers<void>();
+    const request = vi.fn(async (action?: string, body?: unknown) => {
+      if (action === first) await held.promise;
+      return f.request(action, body);
+    });
+    render(<ListenerPollPanel request={request} baseUrl="" onNotice={vi.fn()} onRegisterSource={vi.fn()}/>);
+    const question = await screen.findByDisplayValue('次の企画は？');
+    const size = screen.getByLabelText('文字サイズ（px）');
+    vi.useFakeTimers();
+    const edits = {
+      draft: () => fireEvent.change(question, { target: { value: 'どちらも保存する' } }),
+      appearance: () => fireEvent.change(size, { target: { value: '35' } }),
+    };
+    const second = first === 'draft' ? 'appearance' : 'draft';
+    edits[first]();
+    edits[second]();
+
+    act(() => vi.advanceTimersByTime(500));
+    expect(request.mock.calls.filter(([action]) => action)).toEqual([[first, expect.any(Object)]]);
+    await act(async () => held.resolve());
+    await act(() => vi.advanceTimersByTimeAsync(500));
+
+    expect(f.polls.view().draft.question).toBe('どちらも保存する');
+    expect(f.polls.view().appearance.fontSize).toBe(35);
+    expect(request.mock.calls.filter(([action]) => action).map(([action]) => action)).toEqual([first, second]);
+  });
   it('requires confirmation to delete history and provides the new OBS registration target', async () => {
     const f = await fixture(); await f.polls.start(); await f.polls.close(); const register = vi.fn();
     render(<ListenerPollPanel request={f.request} baseUrl="http://127.0.0.1:3000" onNotice={vi.fn()} onRegisterSource={register}/>);
-    await waitFor(() => expect(screen.getByText(/次の企画は？ ·/u)).toBeInTheDocument());
-    fireEvent.click(screen.getByText(/次の企画は？ ·/u)); const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await waitFor(() => expect(screen.getByText('1件')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('投票履歴', { exact: true }));
+    fireEvent.click(screen.getByText('次の企画は？', { selector: '.poll-history > summary' })); const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    expect(screen.getByText(/^開始 /u)).toBeInTheDocument();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '履歴を削除' })); }); expect(f.polls.view().history).toHaveLength(1);
     confirm.mockReturnValue(true); await act(async () => { fireEvent.click(screen.getByRole('button', { name: '履歴を削除' })); }); expect(f.polls.view().history).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'OBSに追加', exact: true })); expect(register).toHaveBeenCalledWith(expect.objectContaining({ target: { kind: 'overlay', overlay: 'poll' }, entry: expect.any(HTMLElement) }));
+    const display = screen.getByText('OBSの表示', { exact: true }).closest('details')!;
+    expect(display).not.toHaveAttribute('open');
+    const entry = screen.getByRole('button', { name: 'OBSに追加', exact: true });
+    expect(entry).toBeVisible();
+    expect(display).not.toContainElement(entry);
+    fireEvent.click(entry);
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ target: { kind: 'overlay', overlay: 'poll' }, entry }));
+    fireEvent.click(within(display).getByText('OBSの表示', { exact: true }));
+    expect(within(display).getByRole('button', { name: 'OBS用URLをコピー' })).toBeVisible();
   });
 });
 

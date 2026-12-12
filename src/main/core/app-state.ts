@@ -46,7 +46,10 @@ import { SpeechRecognitionOverlayController } from './speech-recognition-overlay
 import { validateSettingsSection, validateSimpleCharacterMotionSettings } from './settings';
 import { createTextEffectPayload, matchTextEffects, testItemsForRule } from './text-effects';
 import { ValidationError } from './validation-error';
-import { addSavedObsDesign, emptySavedObsDesigns, removeSavedObsDesign } from '../../shared/saved-obs-designs';
+import { addSavedObsDesign, appendSavedDesign, emptySavedObsDesigns, removeSavedDesign, removeSavedObsDesign } from '../../shared/saved-obs-designs';
+import { defaultObsClockSettings } from '../../shared/obs-clock-settings';
+import { validateClockDesign } from '../../shared/obs-clock';
+import type { ObsDesignTarget } from '../../shared/obs-design-bridge';
 import { commentDesignFromSettings } from '../../shared/obs-design';
 import type { ObsControlController } from '../obs/obs-control-controller';
 import type { ObsControlView } from '../../shared/obs-control';
@@ -441,7 +444,8 @@ export class AppState {
         ? { ...value, managementWindow: this.settings.application.managementWindow,
             commentListWindow: this.settings.application.commentListWindow,
             commentListWindowVisible: this.settings.application.commentListWindowVisible,
-            obsDesignWindow: this.settings.application.obsDesignWindow, obsSavedDesigns: this.settings.application.obsSavedDesigns }
+            obsDesignWindow: this.settings.application.obsDesignWindow, obsSavedDesigns: this.settings.application.obsSavedDesigns,
+            obsClock: this.settings.application.obsClock }
         : value;
       return this.applySettingsUpdate(section, next);
     });
@@ -490,9 +494,15 @@ export class AppState {
     return operation;
   }
 
-  updateObsDesign(target: 'comments' | 'speech', value: unknown, optionsOnly = false): Promise<AppSnapshot> {
-    const section = target === 'comments' ? 'commentOverlay' : 'speechRecognitionOverlay';
+  updateObsDesign(target: ObsDesignTarget, value: unknown, optionsOnly = false): Promise<AppSnapshot> {
     const operation = this.settingsUpdateQueue.then(() => {
+      if (target === 'clock') {
+        const clock = this.settings.application.obsClock ?? defaultObsClockSettings();
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('日時表示の設定を確認してください。');
+        const obsClock = optionsOnly ? { ...clock, options: { ...clock.options, ...value } } : { ...clock, design: value };
+        return this.applySettingsUpdate('application', { ...this.settings.application, obsClock });
+      }
+      const section = target === 'comments' ? 'commentOverlay' : 'speechRecognitionOverlay';
       if (optionsOnly) {
         const keys = target === 'comments'
           ? ['mode', 'stackMaxComments', 'stackAlignment', 'singleDurationSeconds', 'stackDirection', 'showSource', 'showAuthor', 'showContent', 'fontSizePx']
@@ -527,8 +537,16 @@ export class AppState {
     return operation;
   }
 
-  updateSavedObsDesign(target: 'comments' | 'speech', operation: 'add' | 'remove', value: unknown): Promise<AppSnapshot> {
+  updateSavedObsDesign(target: ObsDesignTarget, operation: 'add' | 'remove', value: unknown): Promise<AppSnapshot> {
     const pending = this.settingsUpdateQueue.then(() => {
+      if (target === 'clock') {
+        const clock = this.settings.application.obsClock ?? defaultObsClockSettings();
+        let saved;
+        try { saved = operation === 'add' ? appendSavedDesign(clock.saved, value, validateClockDesign) : removeSavedDesign(clock.saved, value); }
+        catch (error) { throw new ValidationError(error instanceof Error ? error.message : '保存したデザインを確認してください。'); }
+        if (saved === clock.saved) return this.snapshot();
+        return this.applySettingsUpdate('application', { ...this.settings.application, obsClock: { ...clock, saved } });
+      }
       const current = this.settings.application.obsSavedDesigns ?? emptySavedObsDesigns();
       let library;
       try { library = operation === 'add' ? addSavedObsDesign(current, target, value) : removeSavedObsDesign(current, target, value); }

@@ -126,7 +126,7 @@ export function ObsStyleEditorApp() {
           <fieldset disabled={loading} className="design-fieldset"><div className="preset-section"><h3>プリセットから始める</h3><PresetCards target={panelTarget} onSelect={preset}/><p className="panel-note">選択中のデザインを置き換えます。取り消しで戻せます。</p></div>
             <section className="basic-controls"><h3>基本のデザイン</h3><CommonControls key={revisions[panelTarget]} design={state.designs[panelTarget]} onPatch={(patch) => patchDesign(panelTarget, patch)} {...gesture(panelTarget)} />
               {panelTarget === 'comments' ? <CommentControls design={state.designs.comments} onPatch={(patch) => patchDesign(panelTarget, patch)} {...gesture(panelTarget)} /> : <SpeechControls design={state.designs.speech} onPatch={(patch) => patchDesign(panelTarget, patch)} {...gesture(panelTarget)} />}
-            </section><AdvancedControls target={panelTarget} document={state} onPatch={(patch) => patchDesign(panelTarget, patch)} {...gesture(panelTarget)} />
+            </section><AdvancedControls source={state.designs[panelTarget]} onPatch={(patch) => patchDesign(panelTarget, patch)} {...gesture(panelTarget)} />
           </fieldset>
         </section>)}
       </aside>

@@ -3,9 +3,9 @@ import { PassThrough } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { NativeReactionDesktop } from '../src/main/reactions/reaction-desktop';
 
-const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
+const { spawn,openWindow } = vi.hoisted(() => ({ spawn:vi.fn(),openWindow:vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn }));
-vi.mock('electron', () => ({ BrowserWindow: vi.fn(), screen: {} }));
+vi.mock('electron', () => ({ BrowserWindow:class { constructor() { return openWindow(); } }, screen:{} }));
 
 const target = { id:'1', title:'game', processName:'game.exe', className:'Game', pid:1,
   x:0, y:0, width:640, height:360, minimized:false };
@@ -86,4 +86,28 @@ it('accepts a complete native-sized inventory with long titles', async () => {
   } finally {
     await desktop.close();
   }
+});
+
+it('replaces a stuck native load and isolates its late failure from the new overlay', async()=>{
+  const makeWindow = () => ({
+    webContents:{setWindowOpenHandler:vi.fn(),on:vi.fn(),send:vi.fn()},setAlwaysOnTop:vi.fn(),
+    setIgnoreMouseEvents:vi.fn(),setContentProtection:vi.fn(),destroy:vi.fn(),
+    isDestroyed:()=>false,loadURL:vi.fn(async()=>{}),
+  });
+  const first=makeWindow(),next=makeWindow();
+  let rejectFirst!:()=>void,finishNext!:()=>void;
+  first.loadURL.mockImplementationOnce(()=>new Promise((_,reject)=>{rejectFirst=()=>reject(Error('retired'));}));
+  next.loadURL.mockImplementationOnce(()=>new Promise(resolve=>{finishNext=resolve;}));
+  openWindow.mockReturnValueOnce(first).mockReturnValueOnce(next);
+  const desktop=new NativeReactionDesktop('resources/reactions',()=>'http://localhost');
+  try {
+    const old=desktop.prepare(); expect(desktop.prepare()).toBe(old);
+    desktop.discardPendingPreparation();
+    expect(first.destroy).toHaveBeenCalledOnce();
+    const fresh=desktop.prepare(); rejectFirst(); await expect(old).rejects.toThrow();
+    expect(desktop.prepare()).toBe(fresh);
+    finishNext(); await fresh; desktop.clear();
+    expect(next.webContents.send).toHaveBeenCalledWith('reaction-clear');
+    expect(next.destroy).not.toHaveBeenCalled();
+  } finally { await desktop.close(); }
 });

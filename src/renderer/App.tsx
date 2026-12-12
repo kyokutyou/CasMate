@@ -1,5 +1,6 @@
 import { ReactionOverlayPage } from './pages/ReactionOverlayPage';
 import { PollOverlayPage } from './pages/PollOverlayPage';
+import { ClockOverlayPage } from './clock/ClockOverlayPage';
 import { Dashboard } from './pages/Dashboard';
 import { CommentListPage } from './pages/CommentListPage';
 import { CommentOverlayPage } from './pages/CommentOverlayPage';
@@ -14,6 +15,7 @@ export function App() {
   switch (location.pathname) {
     case '/overlay/reactions': return <ReactionOverlayPage/>;
     case '/overlay/poll': return <PollOverlayPage/>;
+    case '/overlay/clock': return <ClockOverlayPage/>;
     case '/obs/design':
       return <ObsDesignPage />;
     case '/comments':

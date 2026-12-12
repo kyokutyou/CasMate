@@ -1,4 +1,5 @@
 import { validArrowPoint } from '../../../shared/reaction-arrow.ts';
+import { reactionSizeScale } from '../../../shared/listener-reactions.ts';
 import { drawArrowFrame } from './arrow-scene.mjs';
 import './arrow.css';
 
@@ -15,7 +16,7 @@ export function shortArrow(to,width=736,height=414){
  return {from,to:{...to}};
 }
 export function moveArrow(node,from,to){players.get(node)?.move(from,to);}
-export function placeArrow(container,from,to,{age=0,duration=4000-age,variant='',clip=null}={}){
+export function placeArrow(container,from,to,{age=0,duration=4000-age,variant='',clip=null,sizeScale=1}={}){
  if(!validArrowPoint(from)||!validArrowPoint(to)||from.x===to.x&&from.y===to.y||!Number.isFinite(age)||age<0||age>=4000)return null;
  if(!variant){const accepted=[...container.querySelectorAll(':scope > .arrow-marker:not(.arrow-preview,.arrow-pending)')];while(accepted.length>=10)accepted.shift().remove();}
  const root=document.createElement('div');root.className='arrow-marker'+(variant?' '+variant:'');
@@ -27,7 +28,8 @@ export function placeArrow(container,from,to,{age=0,duration=4000-age,variant=''
  const reduced=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)'),staticPreview=!!variant;
  let W=736,H=414,dpr=1,raf=0,timer=0,disposed=false;
  const began=performance.now(),fixed=duration===0||staticPreview;
- const draw=()=>{if(disposed)return;drawArrowFrame(c,label,root,from,to,W,H,age+(fixed?0:performance.now()-began),{preview:staticPreview,reducedMotion:!!reduced?.matches,dpr});};
+ const scale=reactionSizeScale(sizeScale);
+ const draw=()=>{if(disposed)return;drawArrowFrame(c,label,root,from,to,W,H,age+(fixed?0:performance.now()-began),{preview:staticPreview,reducedMotion:!!reduced?.matches,dpr,sizeScale:scale});};
  const resize=()=>{
   const r=container.getBoundingClientRect(),width=r.width||736,height=r.height||width*9/16;H=736*height/width;
   // Bound each backing store even for very large OBS canvases.

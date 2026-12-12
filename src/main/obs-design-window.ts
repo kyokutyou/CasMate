@@ -1,11 +1,12 @@
 import { BrowserWindow } from 'electron';
+import type { ObsDesignTarget } from '../shared/obs-design-bridge';
 import type { WindowBounds } from '../shared/types';
 import { withAppWindowTitle } from './window-branding';
 import { restoreManagementSize } from './management-window-bounds';
 
 export function createNativeObsDesignWindow(options: {
   baseUrl: string; bounds: WindowBounds; icon?: string; preload: string;
-}, target: 'comments' | 'speech') {
+}, target: ObsDesignTarget) {
   const window = new BrowserWindow(withAppWindowTitle({ ...options.bounds, minWidth: 560, minHeight: 520,
     icon: options.icon, backgroundColor: '#10151d', show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: options.preload } }));
@@ -23,7 +24,7 @@ export function createNativeObsDesignWindow(options: {
   if (options.bounds.maximized) window.maximize();
   return Object.assign(window, {
     notifyTarget: sendTarget,
-    select(next: 'comments' | 'speech') { selected = next; if (!window.webContents.isLoading()) sendTarget(); },
+    select(next: ObsDesignTarget) { selected = next; if (!window.webContents.isLoading()) sendTarget(); },
     requestClose() { window.webContents.send('casmate:obs-design-close-request'); },
   });
 }

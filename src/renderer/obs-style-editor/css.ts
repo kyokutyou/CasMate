@@ -1,30 +1,7 @@
 import commentsTemplate from '../../../docs/templates/obs/comments.css?raw';
 import speechTemplate from '../../../docs/templates/obs/speech-recognition.css?raw';
-import type { CommentDesign, CommonDesign, Shadow, SpeechDesign, Target } from './model';
-
-function rgba(color: string, opacity: number): string {
-  const channels = [1, 3, 5].map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16));
-  return `rgba(${channels.join(', ')}, ${opacity / 100})`;
-}
-
-function fontFamily(name: string): string {
-  if (name === 'system-ui') return 'system-ui, sans-serif';
-  if (name === 'Yu Gothic UI') return '"Yu Gothic UI", "Meiryo", sans-serif';
-  if (name === 'Consolas') return '"Consolas", "Courier New", monospace';
-  if (name === 'Yu Mincho') return '"Yu Mincho", "MS PMincho", serif';
-  // Font names are a single CSS string, including punctuation, controls and HTML closing tags.
-  const escaped = [...name].map((character) => {
-    if (character === '\\' || character === '"') return `\\${character}`;
-    const code = character.charCodeAt(0);
-    if (code <= 31 || code === 127 || character === '<' || character === '>') return `\\${code === 0 ? 'fffd' : code.toString(16)} `;
-    return character;
-  }).join('');
-  return `"${escaped}", sans-serif`;
-}
-
-function shadow(shadow: Shadow): string {
-  return shadow.enabled ? `${shadow.x}px ${shadow.y}px ${shadow.blur}px ${rgba(shadow.color, shadow.opacity)}` : 'none';
-}
+import type { CommentDesign, CommonDesign, SpeechDesign, Target } from './model';
+import { rgba, fontFamily, shadow } from '../obs-style-values';
 
 function commonVariables(design: CommonDesign): Record<string, string> {
   return {

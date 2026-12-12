@@ -23,6 +23,15 @@ async function setup() {
   return { ...fixture, sources: fixture.controller, controller, request, settings, acquire };
 }
 describe('OBS display test', () => {
+  it('時計は常設表示としてテスト用のOBS照会と占有を行わない', async () => {
+    const f = await setup();
+    f.obs.calls = [];
+    const request = { ...f.request, target: { kind: 'overlay', overlay: 'clock' } };
+    await expect(f.controller.context(request)).rejects.toMatchObject({ code: 'OBS_TEST_UNSUPPORTED_TARGET' });
+    await expect(f.controller.start(request)).rejects.toMatchObject({ code: 'OBS_TEST_UNSUPPORTED_TARGET' });
+    expect(f.acquire).not.toHaveBeenCalled();
+    expect(f.obs.calls).toEqual([]);
+  });
   it('同梱の初期画像だけでOBSキャラクター表示テストを開始できる', async () => {
     const f = await setup();
     const target = { kind: 'overlay', overlay: 'character' } as const;

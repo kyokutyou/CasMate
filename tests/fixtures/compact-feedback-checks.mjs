@@ -81,10 +81,10 @@ export async function verifyCompactFeedback({ evaluate, resize, capture }) {
             await evaluate(`(()=>{const value=boardManagementHarness.snapshot();boardManagementHarness.updateSnapshot({settingsRevision:value.settingsRevision+1,settings:{...value.settings,commentSpeech:{...value.settings.commentSpeech,enabled:${on}}}});})()`);await settle();
             assert.deepEqual(await timingLayout(),normalTiming,`${width}/${size}/${theme}: reading state preserves timing geometry`);
             const timing=await evaluate(`(()=>{const rows=[...document.querySelectorAll('.overlay-timing-row')],group=document.querySelector('.overlay-timing-rows'),body=document.querySelector('.management-body');
-              const boxes=rows.map(node=>node.getBoundingClientRect());const fallback=document.querySelector('.overlay-timing-fallback');
+              const boxes=rows.map(node=>node.getBoundingClientRect());const fallback=document.querySelector('.overlay-timing-fallback'),page=document.scrollingElement;
               return {active:rows.map(node=>node.dataset.active),badge:rows.filter(node=>node.querySelector('.overlay-timing-active').textContent==='適用中').length,
                 disabled:rows[1].querySelector('input').disabled,stacked:boxes[1].top>=boxes[0].bottom-1,
-                fallback:!!fallback,overflow:body.scrollWidth>body.clientWidth,
+                fallback:!!fallback,overflow:body.scrollWidth>body.clientWidth,pageOverflow:page.scrollHeight>page.clientHeight+1,
                 fits:[...group.querySelectorAll('h4,.overlay-timing-active,.overlay-timing-main')].every(node=>node.scrollWidth<=node.clientWidth+1&&node.scrollHeight<=node.clientHeight+1),
                 marks:rows.every(node=>node.querySelector('.overlay-timing-mark').getAttribute('aria-hidden')==='true')&&getComputedStyle(rows[0].querySelector('.overlay-timing-mark')).backgroundColor!==getComputedStyle(rows[1].querySelector('.overlay-timing-mark')).backgroundColor,
                 sameBackground:getComputedStyle(rows[0]).backgroundColor===getComputedStyle(rows[1]).backgroundColor,
@@ -92,7 +92,7 @@ export async function verifyCompactFeedback({ evaluate, resize, capture }) {
                 inline:${width}!==1000||(()=>{const input=rows[1].querySelector('input').getBoundingClientRect(),hint=rows[1].querySelector('.overlay-input-help').getBoundingClientRect();return hint.left>input.right&&hint.top<input.bottom&&hint.bottom>input.top})(),
                 lines:parseFloat(getComputedStyle(rows[0]).borderTopWidth)===0&&getComputedStyle(rows[1]).borderTopStyle==='dashed'&&rows.every(node=>parseFloat(getComputedStyle(node).borderRadius)===0),
                 compact:${width}!==1000||group.getBoundingClientRect().height<200};})()`);
-            assert.deepEqual(timing,{active:[String(on),String(!on)],badge:1,disabled:false,stacked:true,fallback:false,overflow:false,fits:true,marks:true,sameBackground:true,aligned:true,inline:true,lines:true,compact:true},`${width}/${size}/${theme}: timing rows`);
+            assert.deepEqual(timing,{active:[String(on),String(!on)],badge:1,disabled:false,stacked:true,fallback:false,overflow:false,pageOverflow:false,fits:true,marks:true,sameBackground:true,aligned:true,inline:true,lines:true,compact:true},`${width}/${size}/${theme}: timing rows`);
           }
         }
         await evaluate(`(()=>{const value=boardManagementHarness.snapshot();boardManagementHarness.updateSnapshot({settingsRevision:value.settingsRevision+1,settings:${JSON.stringify(original)}});})()`);await settle();

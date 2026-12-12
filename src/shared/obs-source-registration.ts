@@ -1,4 +1,5 @@
 export const obsOverlayDefinitions = {
+  clock: { title: '日時', path: '/overlay/clock' },
   reactions: { title: 'リスナーリアクション', path: '/overlay/reactions' },
   poll: { title: 'リスナー投票', path: '/overlay/poll' },
   comments: { title: 'コメント', path: '/overlay/comments' },

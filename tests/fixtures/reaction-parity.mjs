@@ -15,8 +15,8 @@ app.whenReady().then(async()=>{
   try{
     await Promise.all([obs.loadURL(pathToFileURL(process.argv[2]).href),desktop.loadURL(pathToFileURL(process.argv[2]).href)]);
     await Promise.all([frames(obs),frames(desktop)]);
-    for(const kind of ['heart','clap']){
-      const event={instance:'parity',sequence:kind==='heart'?1:2,kind,at:Date.now()-400,accepting:true,pointingEnabled:true,counts:{heart:1,clap:1,point:0},frameGeneration:0,frame:{id:'frame',canvasWidth:1920,canvasHeight:1080,width:640,height:360,generation:0,capturedAt:Date.now(),validForMs:12000,url:'/frame.jpg'}};
+    {
+      const event={instance:'parity',sequence:2,kind:'clap',at:Date.now()-400,accepting:true,pointingEnabled:true,counts:{heart:1,clap:1,point:0},frameGeneration:0,frame:{id:'frame',canvasWidth:1920,canvasHeight:1080,width:640,height:360,generation:0,capturedAt:Date.now(),validForMs:12000,url:'/frame.jpg'}};
       await run(obs,`window.pushReaction(${JSON.stringify({...event,sequence:event.sequence-1})},'snapshot')`);
       await run(obs,`window.pushReaction(${JSON.stringify(event)})`);desktop.webContents.send('reaction-particles',event);
       await Promise.all([frames(obs),frames(desktop)]);
@@ -26,17 +26,109 @@ app.whenReady().then(async()=>{
       assert.equal(a.items.length,5);assert.equal(b.items.length,5);assert.deepEqual(a.items.map(i=>i.left),b.items.map(i=>i.left));
       assert.ok([...a.ages,...b.ages].every(age=>age>=400&&age<1800),'seek to event time rather than starting over');
       for(let i=0;i<5;i++){assert.equal(a.items[i].text,b.items[i].text);assert.ok(Math.abs(a.items[i].font-b.items[i].font)<0.00001);}
-      if(kind==='heart'){
-        for(const window of [obs,desktop])await run(window,"document.documentElement.style.background='#142132';document.body.style.background='linear-gradient(150deg,#23495b,#181c31)'");
-        await Promise.all([frames(obs),frames(desktop)]);
-        const images=await Promise.all([obs.webContents.capturePage(),desktop.webContents.capturePage()]);
-        await mkdir(process.argv[5],{recursive:true});await writeFile(join(process.argv[5],'obs.png'),images[0].toPNG());await writeFile(join(process.argv[5],'desktop.png'),images[1].toPNG());
-        preview=make(1240,570);
-        const html=`<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:24px;background:#101725;color:#eff5ff;font:20px "Segoe UI","Yu Gothic UI",sans-serif}h1{font-size:24px;margin:0 0 20px}main{display:flex;gap:24px;align-items:flex-start}section{width:576px}h2{font-size:18px}img{width:100%;border:1px solid #4c687e;border-radius:12px}p{font-size:15px;color:#afc5dc}</style><h1>同じリアクションを、OBSとPCに表示</h1><main><section><h2>OBS側</h2><img src="${images[0].toDataURL()}"><p>配信画面全体を使う演出</p></section><section><h2>配信者のPC側</h2><img src="${images[1].toDataURL()}"><p>同じ位置・比率・動きをPCの表示範囲に合わせる</p></section></main>`;
-        await preview.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));await frames(preview);await writeFile(join(process.argv[5],'comparison.png'),(await preview.webContents.capturePage()).toPNG());
-      }
       await run(obs,`window.pushReaction(${JSON.stringify({...event,accepting:false})},'snapshot')`);desktop.webContents.send('reaction-clear');await Promise.all([frames(obs),frames(desktop)]);
       assert.equal(await run(obs,"document.querySelectorAll('.reaction-particle').length"),0);assert.equal(await run(desktop,"document.querySelectorAll('.reaction-particle').length"),0);
+    }
+    {
+      const fixed=Date.now();
+      const surfaces=[obs,desktop];
+      const both=code=>Promise.all(surfaces.map(window=>run(window,code)));
+      const paint=()=>Promise.all(surfaces.map(frames));
+      await both(`(()=>{
+        const now=Date.now, raf=requestAnimationFrame;
+        const descriptor=Object.getOwnPropertyDescriptor(performance,'now');
+        window.heartClock=0;
+        Date.now=()=>${fixed};
+        Object.defineProperty(performance,'now',{configurable:true,value:()=>window.heartClock});
+        window.requestAnimationFrame=callback=>raf.call(window,()=>callback(window.heartClock));
+        window.restoreHeartClock=()=>{
+          Date.now=now;window.requestAnimationFrame=raf;
+          if(descriptor)Object.defineProperty(performance,'now',descriptor);else delete performance.now;
+          delete window.heartClock;delete window.restoreHeartClock;
+        };
+      })()`);
+      const event={instance:'heart-parity',sequence:1,kind:'heart',at:fixed-1100,accepting:true,pointingEnabled:true,counts:{heart:1,clap:0,point:0},frameGeneration:20,frame:{canvasWidth:1920,canvasHeight:1080}};
+      const inspect=`[...document.querySelectorAll('canvas.reaction-heart')].map(canvas=>{
+        const bounds=canvas.getBoundingClientRect();
+        const {data}=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+        let painted=0;
+        for(let i=3;i<data.length;i+=4)if(data[i]>16)painted++;
+        return {name:canvas.getAttribute('aria-label'),x:parseFloat(canvas.style.left)/100,y:parseFloat(canvas.style.top)/100,
+          width:bounds.width/innerWidth,height:bounds.height/innerHeight,visible:painted>5&&Number(getComputedStyle(canvas).opacity)>0};
+      }).sort((a,b)=>a.name.localeCompare(b.name))`;
+      const capture=()=>both(inspect);
+      const close=(a,b,label,tolerance=.001)=>assert.ok(Math.abs(a-b)<tolerance,`${label}: ${a} != ${b}`);
+      const sameGeometry=(a,b)=>{
+        assert.deepEqual(a.map(item=>item.name),b.map(item=>item.name));
+        for(let i=0;i<a.length;i++){
+          for(const key of ['x','y'])close(a[i][key],b[i][key],key);
+          // Different window sizes can round the 16:9 content area by one CSS pixel.
+          for(const key of ['width','height'])close(a[i][key],b[i][key],key,.002);
+        }
+      };
+      async function send(extra={}){
+        await run(obs,`window.pushReaction(${JSON.stringify({...event,sequence:0})},'snapshot')`);
+        await run(obs,`window.pushReaction(${JSON.stringify({...event,...extra})})`);
+        desktop.webContents.send('reaction-particles',{...event,...extra});
+        await paint();
+      }
+      async function clear(){
+        await run(obs,`window.pushReaction(${JSON.stringify({...event,accepting:false})},'snapshot')`);
+        desktop.webContents.send('reaction-clear');await paint();
+        assert.deepEqual(await capture(),[[],[]]);
+      }
+      await send();
+      const [baseline,pc]=await capture();
+      assert.equal(baseline.length,5);
+      assert.deepEqual(new Set(baseline.filter(item=>item.visible).map(item=>item.name)),
+        new Set(['ハートの鼓動','リボン結び','ふたつの流れ星','折り紙ハート','ハート風船']));
+      assert.ok(pc.every(item=>item.visible),'heart art renders on the desktop surface');
+      sameGeometry(baseline,pc);
+      await both("document.documentElement.style.background='#142132';document.body.style.background='linear-gradient(150deg,#23495b,#181c31)'");
+      await paint();
+      const images=await Promise.all(surfaces.map(window=>window.webContents.capturePage()));
+      await mkdir(process.argv[5],{recursive:true});await writeFile(join(process.argv[5],'obs.png'),images[0].toPNG());await writeFile(join(process.argv[5],'desktop.png'),images[1].toPNG());
+      preview=make(1240,570);
+      const html=`<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:24px;background:#101725;color:#eff5ff;font:20px "Segoe UI","Yu Gothic UI",sans-serif}h1{font-size:24px;margin:0 0 20px}main{display:flex;gap:24px;align-items:flex-start}section{width:576px}h2{font-size:18px}img{width:100%;border:1px solid #4c687e;border-radius:12px}p{font-size:15px;color:#afc5dc}</style><h1>同じリアクションを、OBSとPCに表示</h1><main><section><h2>OBS側</h2><img src="${images[0].toDataURL()}"><p>配信画面全体を使う演出</p></section><section><h2>配信者のPC側</h2><img src="${images[1].toDataURL()}"><p>同じ位置・比率・動きをPCの表示範囲に合わせる</p></section></main>`;
+      await preview.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));await frames(preview);await writeFile(join(process.argv[5],'comparison.png'),(await preview.webContents.capturePage()).toPNG());
+
+      await both('window.heartClock=150');await paint();
+      const [advanced,pcAdvanced]=await capture();
+      sameGeometry(advanced,pcAdvanced);
+      const rise=advanced.map(item=>baseline.find(start=>start.name===item.name).y-item.y);
+      assert.equal(rise.length,5);assert.ok(Math.min(...rise)>0,'each heart rises');
+      assert.ok(Math.max(...rise)>Math.min(...rise)*1.5,'ascent speeds differ');
+      await both('window.heartClock=2300');await paint();
+      const [late,pcLate]=await capture();sameGeometry(late,pcLate);
+      assert.ok(late.length>0&&late.length<5,'after 3.4 seconds only longer flights remain');
+      await clear();
+      await send({at:fixed-3400});
+      const [sought,pcSought]=await capture();sameGeometry(sought,pcSought);sameGeometry(late,sought);
+      await both('window.heartClock=8100');await paint();
+      assert.deepEqual(await capture(),[[],[]],'the original event lifetime governs late arrivals');
+      await send({at:fixed-5800});assert.deepEqual(await capture(),[[],[]]);
+
+      for(const sizeScale of [.25,2]){
+        await send({sizeScale});
+        const [scaled,pcScaled]=await capture();sameGeometry(scaled,pcScaled);
+        assert.equal(scaled.length,baseline.length);
+        for(let i=0;i<baseline.length;i++){
+          assert.equal(scaled[i].name,baseline[i].name);
+          close(scaled[i].x,baseline[i].x,'size does not change x');close(scaled[i].y,baseline[i].y,'size does not change y');
+          close(scaled[i].width,baseline[i].width*sizeScale,'canvas width multiplier');close(scaled[i].height,baseline[i].height*sizeScale,'canvas height multiplier');
+        }
+        await clear();
+      }
+      const testAnchor={x:.28,y:.35};
+      desktop.webContents.send('reaction-particles',{...event,testAnchor});await frames(desktop);
+      const privateHearts=await run(desktop,inspect);
+      assert.equal(privateHearts.length,5);
+      for(let i=0;i<baseline.length;i++){
+        close(privateHearts[i].x,testAnchor.x+(baseline[i].x-.5)*.24,'PC test anchors x');
+        close(privateHearts[i].y,testAnchor.y+(baseline[i].y-.5)*.30,'PC test anchors y');
+        close(privateHearts[i].width,baseline[i].width,'PC test keeps size');
+      }
+      await clear();await both('window.restoreHeartClock()');
     }
     desktop.webContents.send('reaction-marker',{x:.01,y:.1,canvasWidth:960,region:{x:.25,y:.25,width:.5,height:.5}});
     await frames(desktop);
@@ -180,6 +272,42 @@ app.whenReady().then(async()=>{
       await writeFile(join(process.argv[5],'sticker-'+sticker+'.png'),(await obs.webContents.capturePage()).toPNG());
       desktop.webContents.send('reaction-clear');await run(obs,`window.pushReaction(${JSON.stringify({...event,accepting:false})},'snapshot')`);await Promise.all([frames(obs),frames(desktop)]);
       assert.equal(await run(obs,"document.querySelectorAll('.reaction-sticker').length"),0);assert.equal(await run(desktop,"document.querySelectorAll('.reaction-sticker').length"),0);
+    }
+    // Keep differently sized events alive together through the real preload.
+    // Their normalized geometry must agree despite distinct surface widths.
+    for(const kind of ['clap','cheer','point','area','arrow','sticker']){
+      const fixed=Date.now(),instance='size-parity-'+kind;
+      for(const window of [obs,desktop])await run(window,`window.__originalClock=Date.now;Date.now=()=>${fixed};true`);
+      for(const [index,sizeScale] of [.25,1,2].entries()){
+        const event={instance,sequence:index+1,kind,sizeScale,at:fixed-500,accepting:true,pointingEnabled:true,counts:{heart:0,clap:0,point:0},frameGeneration:200,frame:{id:'size',canvasWidth:1920,canvasHeight:1080,generation:200},x:.4,y:.55,intent:'look',shape:'ellipse',area:{x:.2,y:.25,width:.3,height:.4},from:{x:.2,y:.7},to:{x:.8,y:.25},sticker:'surprise',stickerPlacement:{x:.03,y:.03,width:.38*sizeScale,height:.38*sizeScale}};
+        await run(obs,`window.pushReaction(${JSON.stringify(event)})`);
+        if(kind==='point')desktop.webContents.send('reaction-marker',{x:event.x,y:event.y,intent:event.intent,at:event.at,sizeScale,canvasWidth:1920,region:{x:0,y:0,width:1,height:1}});
+        else desktop.webContents.send('reaction-particles',event);
+      }
+      await Promise.all([frames(obs),frames(desktop)]);
+      const inspect=`(()=>{const kind=${JSON.stringify(kind)},selector=kind==='point'?'.point-dot':kind==='area'?'.range-outline':kind==='arrow'?'.arrow-label':kind==='sticker'?'.reaction-sticker':'.reaction-particle';return [...document.querySelectorAll(selector)].map(n=>{const r=n.getBoundingClientRect();return {x:parseFloat(n.style.left)||0,y:parseFloat(n.style.top)||0,width:r.width/innerWidth,height:r.height/innerHeight,font:parseFloat(getComputedStyle(n).fontSize)/innerWidth,stroke:parseFloat(getComputedStyle(n).strokeWidth)/innerWidth};});})()`;
+      const a=await run(obs,inspect),b=await run(desktop,inspect),perEvent=kind==='clap'?5:1;
+      assert.equal(a.length,perEvent*3,'mixed sizes OBS count '+kind);assert.equal(b.length,a.length,'mixed sizes PC count '+kind);
+      for(let i=0;i<a.length;i++){
+        const keys=kind==='area'?['width','height','stroke']:kind==='point'?['width','height']:kind==='arrow'||kind==='sticker'?['width','height']:['font'];
+        for(const key of keys)assert.ok(Math.abs(a[i][key]-b[i][key])<.001,'mixed sizes parity '+kind+' '+key+' '+JSON.stringify({a,b}));
+      }
+      const dimension=kind==='area'?'stroke':kind==='clap'||kind==='cheer'?'font':'width';
+      assert.ok(Math.abs(a[0][dimension]*4-a[perEvent][dimension])<.001,'25% '+kind+' '+dimension);
+      assert.ok(Math.abs(a[perEvent][dimension]*2-a[perEvent*2][dimension])<.001,'200% '+kind+' '+dimension);
+      if(kind==='area')for(const item of a){assert.ok(Math.abs(item.width-.3)<.001);assert.ok(Math.abs(item.height-.4)<.001);}
+      desktop.webContents.send('reaction-clear');await run(obs,`window.pushReaction(${JSON.stringify({instance,sequence:4,frameGeneration:200,accepting:false})},'snapshot')`);
+      for(const window of [obs,desktop])await run(window,'Date.now=window.__originalClock;true');
+      await Promise.all([frames(obs),frames(desktop)]);
+    }
+    // A cropped PC target changes the test anchor only, never the size basis.
+    for(const kind of ['cheer','sticker']){
+      const event={instance:'test-anchor',sequence:1,kind,at:Date.now(),accepting:true,sizeScale:2,frameGeneration:201,frame:{canvasWidth:1920,canvasHeight:1080},sticker:'surprise',stickerPlacement:{x:.03,y:.03,width:.76,height:.76},testAnchor:{x:.28,y:.35}};
+      desktop.webContents.send('reaction-particles',event);await frames(desktop);
+      const result=await run(desktop,`(()=>{const n=document.querySelector(${JSON.stringify(kind==='sticker'?'.reaction-sticker':'.reaction-particle')}),r=n.getBoundingClientRect();return {left:parseFloat(n.style.left)/100,translate:n.style.translate,width:r.width/innerWidth,font:parseFloat(n.style.fontSize)/innerWidth,top:parseFloat(n.style.top)/100};})()`);
+      if(kind==='sticker'){assert.ok(Math.abs(result.left+.38-.28)<.001);assert.ok(Math.abs(result.top+.38-.35)<.001);assert.ok(Math.abs(result.width-.76)<.001);}
+      else{assert.ok(Math.abs(result.left-.28)<.001);assert.ok(Math.abs(result.top-.35)<.001);assert.equal(result.translate,'0px -50%');assert.ok(Math.abs(result.font-36*2/1920)<.001);}
+      desktop.webContents.send('reaction-clear');await frames(desktop);
     }
     console.log('PASS: OBS and desktop particle parity');
     preview?.destroy();obs.destroy();desktop.destroy();app.exit(0);

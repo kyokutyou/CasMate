@@ -80,6 +80,15 @@ it('caps frames, applies canvas clipping, and removes them after four seconds',a
  const f=fixture();for(let i=0;i<5;i++)placeArea(f.layer,{x:.1,y:.2,width:.3,height:.4},i%2?'ellipse':'rectangle',1920,{clip:{x:.25,y:0,width:.5,height:1}});
  expect(f.layer.childElementCount).toBe(3);expect((f.layer.firstElementChild as HTMLElement).style.clipPath).toBe('inset(0% 25% 0% 25%)');await vi.advanceTimersByTimeAsync(4000);expect(f.layer.childElementCount).toBe(0);
 });
+it.each(['ellipse','rectangle'] as const)('keeps the same %s geometry while mixing three stroke sizes',shape=>{
+ const f=fixture(),area={x:.1,y:.2,width:.3,height:.4};
+ const markers=[.25,1,2].map(sizeScale=>placeArea(f.layer,area,shape,1920,{sizeScale})!);
+ const outlines=markers.map(marker=>marker.querySelector('.range-outline')!);
+ expect(outlines[0].outerHTML).toBe(outlines[1].outerHTML);expect(outlines[2].outerHTML).toBe(outlines[1].outerHTML);
+ expect(markers.map(marker=>marker.style.fontSize)).toEqual(['0.25em','1em','2em']);
+ expect(outlines[0].getAttribute(shape==='ellipse'?'rx':'width')).toBe(shape==='ellipse'?'15%':'30%');
+ f.control.close();
+});
 it.each(['preview','pending'])('keeps three accepted outlines while another outline is %s',async state=>{
  const f=fixture();
  const accepted=Array.from({length:3},()=>placeArea(f.layer,{x:.1,y:.2,width:.3,height:.4},'rectangle'));

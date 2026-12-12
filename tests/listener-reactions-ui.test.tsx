@@ -1,10 +1,110 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import QRCode from 'qrcode';
 import { ListenerReactionsPanel } from '../src/renderer/components/ListenerReactionsPanel';
-import { defaultReactionSettings, type ReactionManagementSnapshot, type ReactionPreviewSettings, type ReactionSettings } from '../src/shared/listener-reactions';
+import { defaultReactionSettings, reactionWindowChoiceKey, type ReactionManagementSnapshot, type ReactionPreviewSettings, type ReactionSettings, type ReactionSizePercent } from '../src/shared/listener-reactions';
 afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();});
+function previewField(label: 'リスナーページの映像' | 'YouTube Liveの配信URL' | 'Twitchチャンネル名') {
+  const field = screen.getByLabelText(label);
+  const details = field.closest('details');
+  if (details && !details.open) fireEvent.click(details.querySelector('summary')!);
+  return field;
+}
+it.each([
+  {mode:'obs' as const,channel:'',video:'',summary:'OBS静止画',live:false},
+  {mode:'twitch' as const,channel:'',video:'',summary:'Twitch',live:false},
+  {mode:'youtube' as const,channel:'',video:'',summary:'YouTube Live',live:false},
+  {mode:'twitch' as const,channel:'caster',video:'',summary:'Twitch',live:true},
+  {mode:'youtube' as const,channel:'',video:'abcdefghijk',summary:'YouTube Live',live:true},
+])('shows the chosen $summary in its closed disclosure and accurately describes live=$live', async ({mode,channel,video,summary,live}) => {
+  const f=fixture(); f.data.settings.preview={mode,twitchChannel:channel,youtubeVideoId:video};
+  render(<ListenerReactionsPanel {...f}/>);
+  const disclosure=await screen.findByText(new RegExp(`^公開する映像：${summary}`));
+  expect(disclosure).toBeVisible(); expect(disclosure.closest('details')).not.toHaveAttribute('open');
+  expect(screen.getByLabelText('リスナーページの映像')).not.toBeVisible();
+  if(live) expect(screen.getByText(/ライブ動画と、.*OBS静止画を公開します。/u)).toBeVisible();
+  else expect(screen.getByText('OBSの出力映像を静止画で公開します。')).toBeVisible();
+});
+it('shows YouTube handle help only for YouTube and updates the closed preview summary', async () => {
+  vi.useFakeTimers(); const f=fixture(); render(<ListenerReactionsPanel {...f}/>); await act(()=>vi.advanceTimersByTimeAsync(0));
+  expect(screen.queryByText(/@ハンドルは公開/u)).toBeNull();
+  fireEvent.change(previewField('リスナーページの映像'),{target:{value:'youtube'}});
+  expect(screen.getByText(/@ハンドルは公開/u)).toBeVisible();
+  const summary=screen.getByText(/^公開する映像：YouTube Live/u); fireEvent.click(summary);
+  expect(summary).toBeVisible();
+  fireEvent.change(previewField('リスナーページの映像'),{target:{value:'twitch'}});
+  expect(screen.queryByText(/@ハンドルは公開/u)).toBeNull();
+});
+it('keeps invalid preview reasons and failed-save retry available when the disclosure is closed', async () => {
+  vi.useFakeTimers(); const f=fixture(),normal=f.request.getMockImplementation()!;
+  f.request.mockImplementation((action,body)=>action==='preview-settings'?Promise.reject(new Error('映像設定の保存に失敗しました。')):normal(action,body));
+  render(<ListenerReactionsPanel {...f}/>); await act(()=>vi.advanceTimersByTimeAsync(0));
+  fireEvent.change(previewField('リスナーページの映像'),{target:{value:'youtube'}});
+  const field=previewField('YouTube Liveの配信URL'); fireEvent.change(field,{target:{value:'invalid'}});
+  fireEvent.click(screen.getByText(/^公開する映像：YouTube Live/u));
+  expect(field).not.toBeVisible();
+  expect(screen.getByText('YouTube Liveの配信URL・LIVE ID・@ハンドルを入力してください。')).toBeVisible();
+  expect(screen.getByRole('button',{name:'ページを公開'})).toHaveAttribute('aria-disabled','true');
+  fireEvent.change(previewField('YouTube Liveの配信URL'),{target:{value:'abcdefghijk'}});
+  await act(()=>vi.advanceTimersByTimeAsync(500));
+  fireEvent.click(screen.getByText(/^公開する映像：YouTube Live/u));
+  expect(field).not.toBeVisible(); expect(screen.getByText('映像設定の保存に失敗しました。')).toBeVisible();
+  const retry=screen.getByRole('button',{name:'映像設定を再保存'}); expect(retry).toBeVisible(); expect(retry).not.toHaveAttribute('aria-disabled','true');
+  f.request.mockImplementation(normal); await act(async()=>fireEvent.click(retry));
+  expect(f.data.settings.preview.youtubeVideoId).toBe('abcdefghijk'); expect(field).not.toBeVisible();
+});
+it('uses one publication button while preserving its DOM identity through public-state changes', async () => {
+  vi.useFakeTimers(); const f=fixture(); render(<ListenerReactionsPanel {...f}/>); await act(()=>vi.advanceTimersByTimeAsync(0));
+  const publish=screen.getByRole('button',{name:'ページを公開'}); publish.focus();
+  f.data.publication={status:'online',url:'https://example.srv.us/',message:''}; f.data.revision++;
+  await act(()=>vi.advanceTimersByTimeAsync(500));
+  expect(screen.getByRole('button',{name:'公開を停止'})).toBe(publish); expect(publish).toHaveFocus();
+  expect(screen.queryByRole('button',{name:'ページを公開'})).toBeNull();
+  f.data.publication={status:'off',url:null,message:''}; f.data.revision++;
+  await act(()=>vi.advanceTimersByTimeAsync(500));
+  expect(screen.getByRole('button',{name:'ページを公開'})).toBe(publish); expect(publish).toHaveFocus();
+});
+it('expands the QR code beside the shared link only after publication', async () => {
+  const f=fixture();f.data.publication={status:'online',url:'https://sample.srv.us/',message:''};
+  vi.spyOn(QRCode,'toDataURL').mockResolvedValue('data:image/png;base64,a' as never);
+  render(<ListenerReactionsPanel {...f}/>);
+  const button=await screen.findByRole('button',{name:'QRコード'});
+  await waitFor(()=>expect(button).not.toHaveAttribute('aria-disabled','true'));
+  expect(button).toHaveAttribute('aria-expanded','false');expect(screen.queryByRole('img',{name:'リスナーページのQRコード'})).toBeNull();
+  button.focus();fireEvent.click(button);
+  expect(await screen.findByRole('img',{name:'リスナーページのQRコード'})).toBeVisible();expect(button).toHaveAttribute('aria-expanded','true');expect(button).toHaveFocus();
+  fireEvent.click(button);expect(button).toHaveAttribute('aria-expanded','false');expect(screen.queryByRole('img',{name:'リスナーページのQRコード'})).toBeNull();expect(button).toHaveFocus();
+});
+it.each(['off','reconnecting'] as const)('allows closing the expanded QR code after publication becomes %s', async status => {
+  vi.useFakeTimers();const f=fixture();f.data.publication={status:'online',url:'https://sample.srv.us/',message:''};
+  vi.spyOn(QRCode,'toDataURL').mockResolvedValue('data:image/png;base64,a' as never);
+  render(<ListenerReactionsPanel {...f}/>);await act(()=>vi.advanceTimersByTimeAsync(0));
+  const button=screen.getByRole('button',{name:'QRコード'});button.focus();fireEvent.click(button);
+  expect(screen.getByRole('img',{name:'リスナーページのQRコード'})).toBeVisible();
+  f.data.publication={status,url:status==='reconnecting'?'https://sample.srv.us/':null,message:''};f.data.revision++;
+  await act(()=>vi.advanceTimersByTimeAsync(500));
+  expect(button).toHaveAttribute('aria-expanded','true');expect(button).not.toHaveAttribute('aria-disabled','true');expect(button).toHaveFocus();
+  expect(screen.getByText('公開後に表示されます。')).toBeVisible();
+  fireEvent.click(button);
+  expect(button).toHaveAttribute('aria-expanded','false');expect(button).toHaveAttribute('aria-disabled','true');expect(button).toHaveFocus();
+  expect(screen.queryByText('公開後に表示されます。')).not.toBeVisible();
+  fireEvent.click(button);expect(button).toHaveAttribute('aria-expanded','false');
+});
+it('explains the private PC test and its disabled reasons without requiring public sharing', async () => {
+  vi.useFakeTimers(); const f=readyAutoStartFixture();render(<ListenerReactionsPanel {...f}/>);await act(()=>vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByText('PCのみ・公開不要')).toBeVisible();
+  expect(screen.getByText('PC表示を開始するとテストできます。')).toBeVisible();
+  f.data.desktop={enabled:true,showing:true,message:''};f.data.revision++;
+  await act(()=>vi.advanceTimersByTimeAsync(500));
+  const test=screen.getByRole('button',{name:'テスト表示'});expect(test).not.toHaveAttribute('aria-disabled','true');
+  expect(f.data.publication.status).toBe('off');
+  fireEvent.change(screen.getByLabelText('場所指定'),{target:{value:'150'}});
+  expect(screen.getByText('大きさを保存してからテストできます。')).toBeVisible();expect(test).toHaveAttribute('aria-disabled','true');
+  await act(()=>vi.advanceTimersByTimeAsync(500));
+  expect(test).not.toHaveAttribute('aria-disabled','true');
+  expect(screen.queryByText('大きさを保存してからテストできます。')).toBeNull();
+});
 it('shows initial OBS waiting and allows stopping without an image or selected target',async()=>{
   const f=fixture();
   f.data.publication={status:'online',url:'https://example.srv.us/',message:''};
@@ -19,37 +119,127 @@ it('shows initial OBS waiting and allows stopping without an image or selected t
 it('stores a YouTube handle and keeps it visible after saving', async () => {
   vi.useFakeTimers(); const f=fixture(); render(<ListenerReactionsPanel {...f}/>);
   await act(()=>vi.advanceTimersByTimeAsync(0));
-  fireEvent.change(screen.getByLabelText('リスナーページの映像'),{target:{value:'youtube'}});
-  fireEvent.change(screen.getByLabelText('YouTube Liveの配信URL'),{target:{value:'https://www.youtube.com/@pecayellow'}});
+  fireEvent.change(previewField('リスナーページの映像'),{target:{value:'youtube'}});
+  fireEvent.change(previewField('YouTube Liveの配信URL'),{target:{value:'https://www.youtube.com/@pecayellow'}});
   await act(()=>vi.advanceTimersByTimeAsync(500));
   expect(f.data.settings.preview).toEqual({mode:'youtube',twitchChannel:'',youtubeVideoId:'',youtubeTarget:'@pecayellow'});
-  expect(screen.getByLabelText('YouTube Liveの配信URL')).toHaveValue('@pecayellow');
-  fireEvent.change(screen.getByLabelText('YouTube Liveの配信URL'),{target:{value:'invalid'}});
-  fireEvent.change(screen.getByLabelText('リスナーページの映像'),{target:{value:'twitch'}});
+  expect(previewField('YouTube Liveの配信URL')).toHaveValue('@pecayellow');
+  fireEvent.change(previewField('YouTube Liveの配信URL'),{target:{value:'invalid'}});
+  fireEvent.change(previewField('リスナーページの映像'),{target:{value:'twitch'}});
   await act(()=>vi.advanceTimersByTimeAsync(500));
   expect(f.data.settings.preview.youtubeTarget).toBe('@pecayellow');
 });
 function fixture() {
   const data:ReactionManagementSnapshot={instance:'fixture',revision:1,available:true,error:null,settings:defaultReactionSettings(),windows:[],selectedId:'',frame:null,publication:{status:'off',url:null,message:''},desktop:{enabled:false,showing:false,message:''},generation:0};
-  const request=vi.fn(async(action?:string,body?:unknown)=>{if(action==='settings'){data.settings=body as ReactionSettings;data.revision++;}if(action==='preview-settings'){data.settings.preview=body as ReactionPreviewSettings;data.revision++;}if(action==='auto-start'){data.settings.autoStartOnPublish=(body as {enabled:boolean}).enabled;data.revision++;}if(action==='startup-publication'){data.settings.publishOnStartup=(body as {enabled:boolean}).enabled;data.revision++;}if(action==='stop'){data.desktop={enabled:false,showing:false,message:''};data.revision++;}return structuredClone(data);});
+  const request=vi.fn(async(action?:string,body?:unknown)=>{if(action==='settings'){data.settings=(body && typeof body==='object' && 'settings' in body ? body.settings : body) as ReactionSettings;data.revision++;}if(action==='preview-settings'){data.settings.preview=body as ReactionPreviewSettings;data.revision++;}if(action==='size-settings'){data.settings.sizePercent=body as ReactionSizePercent;data.revision++;}if(action==='auto-start'){data.settings.autoStartOnPublish=(body as {enabled:boolean}).enabled;data.revision++;}if(action==='startup-publication'){data.settings.publishOnStartup=(body as {enabled:boolean}).enabled;data.revision++;}if(action==='stop'){data.desktop={enabled:false,showing:false,message:''};data.revision++;}return structuredClone(data);});
   return {data,request,image:vi.fn(async()=>new Blob()),onNotice:vi.fn(),onRegisterSource:vi.fn()};
 }
+it('orders publication, PC, size and OBS settings and saves the latest inputs after 500 ms', async () => {
+  vi.useFakeTimers(); const f = fixture();
+  const { container } = render(<ListenerReactionsPanel {...f}/>);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  const sections = Array.from(container.querySelectorAll('.reaction-section')).map(section => section.getAttribute('aria-label'));
+  expect(sections).toEqual(['リスナーページ', 'PC表示', 'リアクションの大きさ']);
+  const registration = screen.getByRole('region', { name: 'OBSへの追加' });
+  expect(container.querySelector('.card-details')?.lastElementChild).toBe(registration);
+  for (const name of ['場所指定', '丸・枠', 'ハート・拍手', '長押し応援', 'キャラクター']) {
+    expect(screen.getByLabelText(name)).toHaveValue(100);
+    expect(screen.getByLabelText(`${name}の大きさ（スライダー）`)).toHaveValue('100');
+  }
+  fireEvent.change(screen.getByLabelText('場所指定'), { target: { value: '25' } });
+  fireEvent.change(screen.getByLabelText('キャラクターの大きさ（スライダー）'), { target: { value: '200' } });
+  await act(() => vi.advanceTimersByTimeAsync(499));
+  expect(f.request.mock.calls.some(([action]) => action === 'size-settings')).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(f.data.settings.sizePercent).toEqual({ point:25, area:100, emotion:100, cheer:100, sticker:200 });
+  expect(f.request.mock.calls.some(([action]) => action === 'edit' || action === 'settings')).toBe(false);
+  expect(f.onNotice).toHaveBeenLastCalledWith('設定を保存しました。', 'success');
+  fireEvent.click(screen.getByRole('button', { name:'すべて100%に戻す' }));
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(Object.values(f.data.settings.sizePercent)).toEqual([100,100,100,100,100]);
+});
+it.each(['', '24', '201', '25.5'])('does not save invalid size input %j or allow the PC test', async value => {
+  vi.useFakeTimers(); const f = fixture(); f.data.desktop = { enabled:true, showing:true, message:'' };
+  render(<ListenerReactionsPanel {...f}/>); await act(() => vi.advanceTimersByTimeAsync(0));
+  const input = screen.getByLabelText('場所指定'); input.focus();
+  fireEvent.change(input, { target:{ value } });
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(input).toHaveAttribute('aria-invalid', 'true');
+  expect(input).toHaveFocus();
+  expect(screen.getByText('大きさは25〜200%の整数で入力してください。')).toBeVisible();
+  expect(f.request.mock.calls.some(([action]) => action === 'size-settings')).toBe(false);
+  const test = screen.getByRole('button', { name:'テスト表示' });
+  expect(test).toHaveAttribute('aria-disabled', 'true'); fireEvent.click(test);
+  expect(f.request.mock.calls.some(([action]) => action === 'test')).toBe(false);
+});
+it('retains failed size drafts through polling and retries without pausing PC display', async () => {
+  vi.useFakeTimers(); const f = fixture(), normal = f.request.getMockImplementation()!;
+  f.request.mockImplementation((action, body) => action === 'size-settings' ? Promise.reject(new Error('大きさを保存できません。')) : normal(action, body));
+  render(<ListenerReactionsPanel {...f}/>); await act(() => vi.advanceTimersByTimeAsync(0));
+  const input = screen.getByLabelText('丸・枠'); input.focus();
+  fireEvent.change(input, { target:{ value:'150' } });
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(input).toHaveValue(150); expect(input).toHaveFocus();
+  expect(f.data.settings.sizePercent.area).toBe(100);
+  expect(screen.getByText('大きさを保存できません。')).toBeVisible();
+  expect(f.request.mock.calls.filter(([action]) => action === 'size-settings')).toHaveLength(1);
+  f.request.mockImplementation(normal);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name:'大きさを再保存' })));
+  expect(f.data.settings.sizePercent.area).toBe(150);
+  expect(f.request.mock.calls.some(([action]) => action === 'edit' || action === 'stop' || action === 'start')).toBe(false);
+});
+it.each(['success','failure'])('saves the newer size draft after an older in-flight %s', async result => {
+  vi.useFakeTimers(); const f = fixture(), normal = f.request.getMockImplementation()!;
+  let finish!: () => void, fail!: (error: Error) => void;
+  f.request.mockImplementation((action, body) => action === 'size-settings' && (body as ReactionSizePercent).emotion === 125
+    ? new Promise((resolve, reject) => { finish = () => { void normal(action, body).then(resolve); }; fail = reject; }) : normal(action, body));
+  render(<ListenerReactionsPanel {...f}/>); await act(() => vi.advanceTimersByTimeAsync(0));
+  const input = screen.getByLabelText('ハート・拍手');
+  fireEvent.change(input, { target:{ value:'125' } }); await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(screen.getByRole('button', { name:'テスト表示' })).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.change(input, { target:{ value:'175' } });
+  await act(async () => { if (result === 'success') finish(); else fail(new Error('古い保存エラー')); });
+  expect(input).toHaveValue(175);
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(f.data.settings.sizePercent.emotion).toBe(175);
+  expect(screen.queryByText('古い保存エラー')).toBeNull();
+});
+it('tests each selected group only after size and preview settings have saved', async () => {
+  vi.useFakeTimers(); const f = fixture(); f.data.desktop = { enabled:true, showing:true, message:'' };
+  render(<ListenerReactionsPanel {...f}/>); await act(() => vi.advanceTimersByTimeAsync(0));
+  const button = screen.getByRole('button', { name:'テスト表示' });
+  for (const group of ['point','area','emotion','cheer','sticker']) {
+    fireEvent.change(screen.getByLabelText('テストするリアクション'), { target:{ value:group } });
+    await act(async () => fireEvent.click(button));
+    expect(f.request).toHaveBeenLastCalledWith('test', { group });
+  }
+  fireEvent.change(screen.getByLabelText('長押し応援'), { target:{ value:'180' } });
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(button).not.toHaveAttribute('aria-disabled', 'true');
+  fireEvent.change(previewField('リスナーページの映像'), { target:{ value:'twitch' } });
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(button).not.toHaveAttribute('aria-disabled', 'true');
+});
 it('saves the chosen live preview after 500 ms and remembers the other provider', async () => {
   vi.useFakeTimers();
   const f = fixture();
   render(<ListenerReactionsPanel {...f}/>);
   await act(() => vi.advanceTimersByTimeAsync(0));
-  const mode = screen.getByLabelText('リスナーページの映像');
+  const mode = previewField('リスナーページの映像');
   expect(mode).toHaveValue('obs');
   fireEvent.change(mode, { target: { value: 'twitch' } });
-  expect(screen.getByText('ライブ動画と、場所の指定に使うOBS静止画を公開し、リアクションを受け付けます。')).toBeVisible();
-  fireEvent.change(screen.getByLabelText('Twitchチャンネル名'), { target: { value: 'Example_Streamer' } });
+  expect(screen.getByText('OBSの出力映像を静止画で公開します。')).toBeVisible();
+  fireEvent.change(previewField('Twitchチャンネル名'), { target: { value: 'Example_Streamer' } });
+  expect(screen.getByText('OBSの出力映像を静止画で公開します。')).toBeVisible();
   await act(() => vi.advanceTimersByTimeAsync(499));
   expect(f.request.mock.calls.every(([action]) => action === undefined)).toBe(true);
   await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByText('ライブ動画と、位置指定用のOBS静止画を公開します。')).toBeVisible();
   expect(f.request).toHaveBeenCalledWith('preview-settings', { mode: 'twitch', twitchChannel: 'example_streamer', youtubeVideoId: '' });
   fireEvent.change(mode, { target: { value: 'youtube' } });
-  fireEvent.change(screen.getByLabelText('YouTube Liveの配信URL'), { target: { value: 'https://youtu.be/abcdefghijk?si=tracking' } });
+  fireEvent.change(previewField('YouTube Liveの配信URL'), { target: { value: 'https://youtu.be/abcdefghijk?si=tracking' } });
   await act(() => vi.advanceTimersByTimeAsync(500));
   expect(f.request).toHaveBeenCalledWith('preview-settings', { mode: 'youtube', twitchChannel: 'example_streamer', youtubeVideoId: 'abcdefghijk' });
   expect(f.request.mock.calls.some(([action]) => action === 'edit' || action === 'settings')).toBe(false);
@@ -61,14 +251,14 @@ it('keeps invalid and failed preview edits in place until the broadcaster correc
   f.request.mockImplementation((action, body) => action === 'preview-settings' ? Promise.reject(new Error('映像の保存に失敗しました。')) : normal(action, body));
   render(<ListenerReactionsPanel {...f}/>);
   await act(() => vi.advanceTimersByTimeAsync(0));
-  fireEvent.change(screen.getByLabelText('リスナーページの映像'), { target: { value: 'youtube' } });
-  const input = screen.getByLabelText('YouTube Liveの配信URL');
+  fireEvent.change(previewField('リスナーページの映像'), { target: { value: 'youtube' } });
+  const input = previewField('YouTube Liveの配信URL');
   input.focus();
   fireEvent.change(input, { target: { value: 'https://youtube.com.example.com/watch?v=abcdefghijk' } });
   await act(() => vi.advanceTimersByTimeAsync(500));
   expect(input).toHaveAttribute('aria-invalid', 'true');
   expect(f.request.mock.calls.some(([action]) => action === 'preview-settings')).toBe(false);
-  expect(screen.getByRole('button', { name: 'リスナーページを公開' })).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('button', { name: 'ページを公開' })).toHaveAttribute('aria-disabled', 'true');
 
   const validUrl = 'https://www.youtube.com/live/abcdefghijk';
   fireEvent.change(input, { target: { value: validUrl } });
@@ -77,6 +267,7 @@ it('keeps invalid and failed preview edits in place until the broadcaster correc
   expect(input).toHaveValue(validUrl);
   expect(input).toHaveFocus();
   expect(f.data.settings.preview.mode).toBe('obs');
+  expect(screen.getByText('OBSの出力映像を静止画で公開します。')).toBeVisible();
   expect(f.request.mock.calls.filter(([action]) => action === 'preview-settings')).toHaveLength(1);
 
   f.request.mockImplementation(normal);
@@ -84,7 +275,27 @@ it('keeps invalid and failed preview edits in place until the broadcaster correc
   expect(f.data.settings.preview).toEqual({ mode: 'youtube', twitchChannel: '', youtubeVideoId: 'abcdefghijk' });
   expect(input).toHaveFocus();
   expect(screen.queryByText('映像の保存に失敗しました。')).toBeNull();
-  expect(screen.getByRole('button', { name: 'リスナーページを公開' })).not.toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('button', { name: 'ページを公開' })).not.toHaveAttribute('aria-disabled', 'true');
+});
+it('keeps the saved live-publication notice through invalid edits and failed saves', async () => {
+  vi.useFakeTimers();
+  const f = fixture(), normal = f.request.getMockImplementation()!;
+  f.data.settings.preview = { mode: 'twitch', twitchChannel: 'caster', youtubeVideoId: '' };
+  f.data.publication = { status: 'online', url: 'https://example.srv.us/', message: '' };
+  f.request.mockImplementation((action, body) => action === 'preview-settings' ? Promise.reject(new Error('映像の保存に失敗しました。')) : normal(action, body));
+  render(<ListenerReactionsPanel {...f}/>);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  fireEvent.change(previewField('Twitchチャンネル名'), { target: { value: 'invalid!' } });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(screen.getByText('ライブ動画と、位置指定用のOBS静止画を公開します。')).toBeVisible();
+  expect(f.request.mock.calls.some(([action]) => action === 'preview-settings')).toBe(false);
+  fireEvent.change(previewField('リスナーページの映像'), { target: { value: 'obs' } });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(screen.getByText('映像の保存に失敗しました。')).toBeVisible();
+  expect(screen.getByText('ライブ動画と、位置指定用のOBS静止画を公開します。')).toBeVisible();
+  f.request.mockImplementation(normal);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '映像設定を再保存' })));
+  expect(screen.getByText('OBSの出力映像を静止画で公開します。')).toBeVisible();
 });
 it('keeps the latest preview edit when a previous in-flight save fails', async () => {
   vi.useFakeTimers();
@@ -94,12 +305,12 @@ it('keeps the latest preview edit when a previous in-flight save fails', async (
   f.request.mockImplementation((action, body) => action === 'preview-settings' && (body as ReactionPreviewSettings).mode === 'twitch' ? firstSave : normal(action, body));
   render(<ListenerReactionsPanel {...f}/>);
   await act(() => vi.advanceTimersByTimeAsync(0));
-  const mode = screen.getByLabelText('リスナーページの映像');
+  const mode = previewField('リスナーページの映像');
   fireEvent.change(mode, { target: { value: 'twitch' } });
-  fireEvent.change(screen.getByLabelText('Twitchチャンネル名'), { target: { value: 'test_channel' } });
+  fireEvent.change(previewField('Twitchチャンネル名'), { target: { value: 'test_channel' } });
   await act(() => vi.advanceTimersByTimeAsync(500));
   fireEvent.change(mode, { target: { value: 'youtube' } });
-  const input = screen.getByLabelText('YouTube Liveの配信URL');
+  const input = previewField('YouTube Liveの配信URL');
   fireEvent.change(input, { target: { value: 'abcdefghijk' } });
   await act(async () => rejectSave(new Error('古い映像設定の保存に失敗しました。')));
   await act(() => vi.advanceTimersByTimeAsync(500));
@@ -129,9 +340,52 @@ it('uses the confirmed named URL for sharing and falls back at its deadline', as
   await waitFor(() => expect(qr).toHaveBeenCalledWith(named, expect.anything()));
   expect(await screen.findByRole('link', { name: target }, { timeout: 2000 })).toHaveAttribute('href', target);
 });
-it('lists monitor targets distinctly and disables window-only controls',async()=>{
- const f=fixture();const monitor={id:'display:one',pid:0,title:'device-one',processName:'@display',className:'@display',label:'モニター DISPLAY1 · 1920×1080',displayName:'DISPLAY1',x:0,y:0,width:1920,height:1080,minimized:false};f.data.windows=[monitor];f.data.settings.target={title:monitor.title,processName:'@display',className:'@display'};f.data.selectedId=monitor.id;
- render(<ListenerReactionsPanel {...f}/>);await waitFor(()=>expect(screen.getByRole('option',{name:monitor.label})).toBeInTheDocument());expect(screen.getByLabelText('表示先')).toHaveValue(monitor.id);expect(screen.getByLabelText('ウィンドウ余白 左（px）')).toBeDisabled();expect(screen.getByLabelText('対象ウィンドウが前面のときだけ表示')).toBeDisabled();
+it('groups monitors ahead of windows and edits only when a different destination is chosen', async () => {
+  vi.useFakeTimers();
+  const f = readyAutoStartFixture();
+  const firstWindow = { ...f.data.windows[0], processName:'notes.exe', title:'配信メモ' };
+  const secondWindow = { ...firstWindow, id:'2', title:'次回の配信メモ' };
+  const landscape = {
+    id:'display:one', pid:0, processName:'@display', className:'@display', title:'device-one',
+    displayName:'\\\\.\\DISPLAY1', x:0, y:0, width:3840, height:2160, minimized:false,
+  };
+  const portrait = {
+    ...landscape, id:'display:six', title:'device-six', displayName:'\\\\.\\DISPLAY6', x:3840, width:1200, height:1920,
+  };
+  const square = {
+    ...landscape, id:'display:three', title:'device-three', displayName:undefined,
+    label:'モニター \\\\.\\DISPLAY3 · 1600×1600', width:1600, height:1600,
+  };
+  f.data.windows = [firstWindow, landscape, secondWindow, portrait, square];
+  f.data.settings.target = { title:firstWindow.title, processName:firstWindow.processName, className:firstWindow.className };
+  f.data.desktop = { enabled:true, showing:true, message:'' };
+  render(<ListenerReactionsPanel {...f}/>);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  const select = screen.getByRole<HTMLSelectElement>('combobox', { name:'表示先' });
+  const groups = within(select).getAllByRole('group');
+  expect(groups).toHaveLength(2);
+  expect(groups[0]).toHaveAccessibleName(/モニター.*3台/);
+  expect(groups[1]).toHaveAccessibleName(/ウィンドウ.*2件/);
+  expect(Array.from(select.options, option => option.value)).toEqual(['',landscape.id,portrait.id,square.id,firstWindow.id,secondWindow.id]);
+  expect(select.options[0]).toHaveAccessibleName('OBSから自動選択（公開時）');
+  expect(within(groups[0]).getByRole('option', { name:/DISPLAY1.*3840\s*×\s*2160.*横/ })).toHaveValue(landscape.id);
+  const vertical = within(groups[0]).getByRole('option', { name:/DISPLAY6.*1200\s*×\s*1920.*縦/ });
+  expect(vertical).not.toHaveAccessibleName(/\\\\\.\\/);
+  expect(within(groups[0]).getByRole('option', { name:/^DISPLAY3\s+1600\s*×\s*1600（正方形）$/ })).toHaveValue(square.id);
+  expect(within(groups[1]).getByRole('option', { name:/次回の配信メモ/ })).toHaveValue(secondWindow.id);
+  expect(within(groups[1]).getByRole('option', { name:/^notes\s+配信メモ$/ })).toHaveValue(firstWindow.id);
+  expect(select).toHaveValue(firstWindow.id);
+  fireEvent.click(select);
+  fireEvent.keyDown(select, { key:'Escape' });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(f.request.mock.calls.every(([action]) => action === undefined)).toBe(true);
+  fireEvent.change(select, { target:{ value:portrait.id } });
+  expect(select).toHaveValue(portrait.id);
+  expect(screen.getByLabelText('ウィンドウ余白 左（px）')).toBeDisabled();
+  expect(screen.getByLabelText('対象ウィンドウが前面のときだけ表示')).toBeDisabled();
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(f.request).toHaveBeenCalledWith('edit',undefined,undefined,f.data.instance);
+  expect(f.data.settings.target).toEqual({ title:'device-six', processName:'@display', className:'@display' });
 });
 function readyAutoStartFixture() {
   vi.stubGlobal('URL',class extends URL{static createObjectURL(){return 'blob:test';}static revokeObjectURL(){}});
@@ -141,13 +395,112 @@ function readyAutoStartFixture() {
   f.data.frame={id:'frame',capturedAt:Date.now(),validForMs:12000,width:640,height:360,canvasWidth:1920,canvasHeight:1080,generation:0,url:'/frame.jpg?id=frame'};
   return f;
 }
+it.each([true,false])('marks only the red edges outside a confirmed visible monitor capture (legacy=%s)', async legacy => {
+  const f = readyAutoStartFixture();
+  const target = {title:'monitor',processName:'@display',className:'@display'};
+  f.data.settings.target = target;
+  f.data.windows = [{...f.data.windows[0],...target}];
+  f.data.settings.region = {x:.1,y:.3,width:.5,height:.6};
+  const mapping = {targetId:'1',region:{x:.2,y:.2,width:.6,height:.6},captureRegion:{x:.1,y:.1,width:.8,height:.8}};
+  f.data.captureChoices = {sceneKey:'scene',options:legacy ? [] : [{key:'crop',label:'capture',...mapping}],...(legacy && {manualMonitorGuide:mapping})};
+  const {container} = render(<ListenerReactionsPanel {...f}/>);
+  expect(await screen.findByRole('img',{name:'画面キャプチャの可視範囲（破線）'})).toHaveStyle({left:'20%',width:'60%'});
+  expect(container.querySelector('.reaction-range-border')).toHaveAttribute('data-problem-edges','left bottom');
+  expect(container.querySelector('#reaction-range-guidance')).toHaveTextContent('左・下');
+});
+it('marks the inset causing insufficient drawable width and clears it at eight pixels', async () => {
+  const f = readyAutoStartFixture();
+  const {container} = render(<ListenerReactionsPanel {...f}/>);
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  const right = screen.getByLabelText('ウィンドウ余白 右（px）');
+  fireEvent.change(right,{target:{value:'633'}});
+  expect(right).toHaveAttribute('aria-invalid','true');
+  expect(container.querySelector('.reaction-range-border')).toHaveAttribute('data-problem-edges','right');
+  expect(container.querySelector('#reaction-range-guidance')).toHaveTextContent('幅641px以上');
+  fireEvent.change(right,{target:{value:'632'}});
+  expect(right).not.toHaveAttribute('aria-invalid');
+  expect(container.querySelector('.reaction-range-border')).not.toHaveAttribute('data-problem-edges');
+});
+it.each([[.08,'面積'],[.02,'幅16384px']])('explains the drawing limit for a red rectangle sized %s',async (size,expected) => {
+  const f = readyAutoStartFixture();
+  f.data.settings.region = {x:.1,y:.1,width:Number(size),height:Number(size)};
+  const {container} = render(<ListenerReactionsPanel {...f}/>);
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  expect(container.querySelector('#reaction-range-guidance')).toHaveTextContent(String(expected));
+});
+it('previews the crop of a scene capture and confirms only the selected placement', async () => {
+  const f = readyAutoStartFixture();
+  f.data.desktop.operationToken = 'current';
+  f.data.captureChoices = { sceneKey:'scene', suggested:'full', options:[
+    { key:'full', label:'画面キャプチャ 5', region:f.data.settings.region, targetId:'monitor' },
+    { key:'crop', pathKey:'obs-placement', label:'ゲームキャプチャ → game', region:{ x:0, y:0, width:.7, height:.5 }, targetId:'1' },
+  ] };
+  const { container } = render(<ListenerReactionsPanel {...f}/>);
+  const select = await screen.findByRole('combobox', { name:'基準にするOBSソース' });
+  expect(select).toHaveValue('full');
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  fireEvent.change(select, { target:{ value:'crop' } });
+  expect(container.querySelector('.reaction-range-border')).toHaveStyle({ height:'50%', width:'70%' });
+  expect(f.request.mock.calls.some(([action]) => action === 'capture-choice')).toBe(false);
+  fireEvent.click(screen.getByRole('button', {name:'このシーンの基準にする'}));
+  await waitFor(() => expect(f.request).toHaveBeenCalledWith('capture-choice', { sceneKey:'scene', key:'crop', generation:f.data.generation, operationToken:'current' }, undefined, f.data.instance));
+});
+it.each([null, {x:.2,y:.3,width:.4,height:.5}])('shows only the projected manual preview while stopped (%j)', async manualPreview => {
+  const f = readyAutoStartFixture();
+  f.data.manualPreview = manualPreview;
+  const { container } = render(<ListenerReactionsPanel {...f}/>);
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  const border = container.querySelector('.reaction-range-border');
+  if (manualPreview) {
+    expect(border).toBeVisible();
+    expect(border).toHaveStyle({left:'20%', top:'30%', width:'40%', height:'50%'});
+    expect(screen.getByRole('spinbutton', {name:'左端（%）'})).toHaveValue(20);
+  } else expect(border).not.toBeVisible();
+});
+it('can register the only monitor capture in a scene', async () => {
+  const f = readyAutoStartFixture();
+  f.data.desktop.operationToken = 'current';
+  f.data.captureChoices = { sceneKey:'one', options:[{key:'monitor', label:'モニター1', targetId:'display:1', region:f.data.settings.region}] };
+  render(<ListenerReactionsPanel {...f}/>);
+  const select = await screen.findByRole('combobox', { name:'基準にするOBSソース' });
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  fireEvent.change(select, { target:{ value:'monitor' } });
+  fireEvent.click(screen.getByRole('button', { name:'このシーンの基準にする' }));
+  await waitFor(() => expect(f.request).toHaveBeenCalledWith('capture-choice', { sceneKey:'one', key:'monitor', generation:0, operationToken:'current' }, undefined, f.data.instance));
+});
+it('keeps the original range generation on retry and uses the latest preference when the user redraws', async () => {
+  const f = readyAutoStartFixture(), normal = f.request.getMockImplementation()!;
+  const original = { sceneKey:'a'.repeat(64), key:'b'.repeat(64), label:'画面1', monitor:'display' };
+  const replaced = { ...original, key:'c'.repeat(64) };
+  f.data.settings.capturePreferences = [original];
+  f.data.desktop.operationToken = 'edit';
+  f.request.mockImplementation(async (action,body) => {
+    if (action === 'edit' && f.data.generation === 0) {
+      f.data.generation = 1; f.data.frame!.generation = 1; f.data.settings.capturePreferences = [replaced]; f.data.revision++;
+    }
+    if (action === 'settings' && (body as {generation:number}).generation === 0) throw new Error('映像が変わりました。');
+    return normal(action, body);
+  });
+  render(<ListenerReactionsPanel {...f}/>);
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  fireEvent.click(screen.getByText('数値・余白・表示条件'));
+  const width = screen.getByLabelText('幅（%）');
+  fireEvent.change(width, { target:{ value:'80' } });
+  await screen.findByText('映像が変わりました。');
+  fireEvent.click(screen.getByRole('button', {name:'設定を再保存'}));
+  await waitFor(() => expect(f.request.mock.calls.filter(([action]) => action === 'settings')).toHaveLength(2));
+  expect(f.request.mock.calls.filter(([action]) => action === 'settings').map(([,body]) => (body as {generation:number}).generation)).toEqual([0,0]);
+  fireEvent.change(width, { target:{ value:'70' } });
+  await waitFor(() => expect(f.request).toHaveBeenCalledWith('settings', expect.objectContaining({ generation:1, operationToken:'edit', rangeEdited:true,
+    settings:expect.objectContaining({capturePreferences:[replaced], region:expect.objectContaining({width:.7})}) }), undefined, f.data.instance));
+});
 it('blocks range edits until the initial management instance is known', async () => {
   vi.useFakeTimers();
   const f = readyAutoStartFixture();
   let finish!: (snapshot: ReactionManagementSnapshot) => void;
   f.request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   render(<ListenerReactionsPanel {...f}/>);
-  fireEvent.click(screen.getByText('数値で調整・表示条件'));
+  fireEvent.click(screen.getByText('数値・余白・表示条件'));
   const reset = screen.getByRole('button', { name:'画像全体に戻す' });
   const width = screen.getByLabelText('幅（%）');
   fireEvent.click(reset);
@@ -176,7 +529,7 @@ it('keeps the saved target selected when its unique window title changes',async(
   f.data.windows[0].title='game — new title'; f.data.revision++;
   await act(()=>vi.advanceTimersByTimeAsync(500));
   expect(select).toHaveValue('1');
-  fireEvent.click(screen.getByText('数値で調整・表示条件'));
+  fireEvent.click(screen.getByText('数値・余白・表示条件'));
   fireEvent.change(screen.getByLabelText('幅（%）'),{target:{value:'90'}});
   expect(select).toHaveValue('1');
   fireEvent.change(select,{target:{value:'2'}});
@@ -305,6 +658,7 @@ it('keeps a restarted management preview when a pre-restart action completes lat
 });
 it.each([
   ['preview-settings', 'Twitchチャンネル名', 'new_channel'],
+  ['size-settings', '場所指定', '135'],
   ['settings', '幅（%）', '85'],
 ] as const)('keeps the %s draft when only the pre-restart app saved it', async (actionName, label, value) => {
   vi.useFakeTimers();
@@ -316,7 +670,7 @@ it.each([
     : normal(action, body));
   render(<ListenerReactionsPanel {...f}/>);
   await act(() => vi.advanceTimersByTimeAsync(0));
-  fireEvent.click(screen.getByText('数値で調整・表示条件'));
+  fireEvent.click(screen.getByText('数値・余白・表示条件'));
   const input = screen.getByLabelText(label);
   fireEvent.change(input, { target:{ value } });
   await act(() => vi.advanceTimersByTimeAsync(500));
@@ -326,7 +680,7 @@ it.each([
   await act(() => vi.advanceTimersByTimeAsync(500));
   await act(async () => { finish(retired); });
   await act(() => vi.advanceTimersByTimeAsync(500));
-  expect(input).toHaveValue(actionName === 'settings' ? Number(value) : value);
+  expect(input).toHaveValue(actionName === 'preview-settings' ? value : Number(value));
   expect(f.onNotice).not.toHaveBeenCalledWith('設定を保存しました。', 'success');
 });
 it.each(['already prepared', 'pending preparation', 'edit reaches the new app', 'superseded preparation'])('requires explicit resave after restart with %s', async stage => {
@@ -339,7 +693,7 @@ it.each(['already prepared', 'pending preparation', 'edit reaches the new app', 
     : normal(action, body));
   render(<ListenerReactionsPanel {...f}/>);
   await act(() => vi.advanceTimersByTimeAsync(250));
-  fireEvent.click(screen.getByText('数値で調整・表示条件'));
+  fireEvent.click(screen.getByText('数値・余白・表示条件'));
   const width = screen.getByLabelText('幅（%）');
   fireEvent.change(width, { target:{ value:stage === 'superseded preparation' ? '80' : '85' } });
   await act(() => vi.advanceTimersByTimeAsync(stage === 'pending preparation' ? 500 : 0));
@@ -433,7 +787,7 @@ it('pans the enlarged preview without editing and saves a drag in image coordina
   render(<ListenerReactionsPanel {...f}/>);
   const preview = (await screen.findByAltText('範囲を指定するOBS映像の静止画')).parentElement!;
   expect(screen.queryByText('OBS映像プレビュー')).not.toBeInTheDocument();
-  expect(screen.getByText('OBSの出力映像を静止画で公開し、リアクションを受け付けます。')).toBeVisible();
+  expect(screen.getByText('OBSの出力映像を静止画で公開します。')).toBeVisible();
   const viewport = preview.parentElement!;
   const expand = screen.getByRole('button', { name: 'プレビューを拡大' });
   expect(expand).toHaveAttribute('aria-expanded', 'false');
@@ -479,7 +833,7 @@ it('enables sharing only for a verified publication and keeps the link element d
     return normal(action, body);
   });
   render(<ListenerReactionsPanel {...f}/>);
-  const publish = screen.getByRole('button', { name: 'リスナーページを公開' });
+  const publish = screen.getByRole('button', { name: 'ページを公開' });
   const copy = screen.getByRole('button', { name: 'リンクをコピー' });
   expect(copy).toHaveAttribute('aria-disabled', 'true');
   await waitFor(() => expect(publish).not.toHaveAttribute('aria-disabled', 'true'));
@@ -503,6 +857,18 @@ it('waits for editing suspension before saving and never uses an explicit stop f
   expect(f.request).toHaveBeenCalledWith('edit',undefined,undefined,'fixture');expect(f.request.mock.calls.some(([a])=>a==='settings'||a==='stop')).toBe(false);
   await act(async()=>{release(structuredClone(f.data));});expect(f.data.settings.insets.left).toBe(12);
 });
+it('retries the saved preparation from the preview without editing or starting a new range',async()=>{
+  const f=readyAutoStartFixture();
+  f.data.desktop={enabled:false,showing:false,resume:'retry',operationToken:'attempt',message:'保存した赤枠で再試行できます。'};
+  render(<ListenerReactionsPanel {...f}/>);
+  await screen.findByAltText('範囲を指定するOBS映像の静止画');
+  const button=screen.getByRole('button',{name:'PC表示の準備を再試行'});
+  expect(button.closest('.reaction-resume-panel')).toHaveTextContent('再試行待ち');
+  button.focus(); await act(async()=>{fireEvent.click(button);});
+  expect(f.request).toHaveBeenCalledWith('retry-preparation',{operationToken:'attempt'},undefined,f.data.instance);
+  expect(f.request.mock.calls.some(([a])=>a==='settings' || a==='start')).toBe(false);
+  expect(document.activeElement).toBe(button);
+});
 it('places confirmation next to the preview and starts only through the explicit confirmation action',async()=>{
   const f=readyAutoStartFixture();f.data.desktop={enabled:false,showing:false,resume:'confirmation',message:'OBS画面が変わりました。範囲を確認してください。'};
   render(<ListenerReactionsPanel {...f}/>);const preview=(await screen.findByAltText('範囲を指定するOBS映像の静止画')).parentElement!;
@@ -520,12 +886,12 @@ it.each([
   f.image.mockRejectedValueOnce(Object.assign(new Error('JPEG failure'),{status:503}));
   render(<ListenerReactionsPanel {...f}/>);
   await act(()=>vi.advanceTimersByTimeAsync(0));
-  const status=screen.getByText(label).closest('[role=status]')!;
-  expect(status.textContent).toBe(label+reason);
+  const status=screen.getByText(label).closest('.reaction-resume-panel')!;
+  expect(status).toHaveTextContent(label); expect(status).toHaveTextContent(reason);
   expect(screen.queryByAltText('範囲を指定するOBS映像の静止画')).toBeNull();
 
   await act(()=>vi.advanceTimersByTimeAsync(500));
-  expect(status.textContent).toBe(label+reason);
+  expect(status).toHaveTextContent(label); expect(status).toHaveTextContent(reason);
   expect(screen.getByAltText('範囲を指定するOBS映像の静止画')).toBeVisible();
 
   f.data.frame=null;
@@ -574,13 +940,60 @@ it('shows scene waiting in the PC status and allows stopping without a new previ
   f.data.desktop = { enabled:false, showing:false, resume:'scene', message };
   render(<ListenerReactionsPanel {...f}/>);
   const label = await screen.findByText('再判定待ち');
-  expect(label.closest('[role=status]')).toHaveTextContent(message);
-  expect(label.closest('[role=status]')).not.toHaveTextContent('OBSの最新画像を待っています。');
+  const status=label.closest('.reaction-resume-panel')!;
+  expect(status).toHaveTextContent(message);
+  expect(status).not.toHaveTextContent('OBSの最新画像を待っています。');
   const stop = screen.getByRole('button', { name:'PC表示を停止' });
   stop.focus();
   await act(async () => { fireEvent.click(stop); });
   expect(f.request).toHaveBeenCalledWith('stop', undefined);
   expect(screen.getByRole('button', { name:'PC表示を開始' })).toBe(stop);
+});
+it('selects an exact window directly from the target recovery control and keeps the red border', async () => {
+  const f = readyAutoStartFixture();
+  const twin = {...f.data.windows[0],id:'2',pid:234,x:700};
+  f.data.windows.push(twin);
+  f.data.desktop = {enabled:false,showing:false,resume:'target',operationToken:'choose',message:'ウィンドウを選び直してください。'};
+  const choose = f.data.desktop;
+  f.data.desktop = {enabled:true,showing:true,message:''};
+  const {container} = render(<ListenerReactionsPanel {...f}/>);
+  const stop = await screen.findByRole('button',{name:'PC表示を停止'});
+  stop.focus();
+  f.data.desktop = choose; f.data.revision++;
+  const picker = await screen.findByRole('combobox',{name:'表示先を選び直す'});
+  await waitFor(() => expect(picker).toBeEnabled());
+  expect(picker).toHaveFocus();
+  const key = reactionWindowChoiceKey(twin);
+  expect(screen.getByRole('option',{name:/700, 0.*#2/})).toHaveValue(key);
+  expect(container.querySelector('.reaction-range-border')).toBeVisible();
+  fireEvent.change(picker,{target:{value:key}});
+  await waitFor(() => expect(f.request).toHaveBeenCalledWith('reselect-target',{key,generation:0,operationToken:'choose'},undefined,f.data.instance));
+});
+it('allows picking a window with the saved red rectangle after an edit fails', async () => {
+  vi.useFakeTimers();
+  const f = readyAutoStartFixture(), normal = f.request.getMockImplementation()!;
+  f.request.mockImplementation((action,body) => {
+    if (action === 'settings') {
+      f.data.desktop = {enabled:false,showing:false,resume:'target',message:'表示先を選び直してください。',operationToken:'select'};
+      f.data.revision++;
+      return Promise.reject(new Error('編集元が変わりました。'));
+    }
+    if (action === 'reselect-target') {
+      f.data.desktop = {enabled:true,showing:true,message:''};
+      f.data.revision++;
+    }
+    return normal(action,body);
+  });
+  render(<ListenerReactionsPanel {...f}/>);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  fireEvent.change(screen.getByLabelText('ウィンドウ余白 左（px）'),{target:{value:'12'}});
+  await act(() => vi.advanceTimersByTimeAsync(1500));
+  const picker = screen.getByRole('combobox',{name:'表示先を選び直す'});
+  expect(picker).toBeEnabled();
+  expect(picker).toHaveTextContent('保存済みの赤枠で表示先を選び直す');
+  await act(async () => fireEvent.change(picker,{target:{value:reactionWindowChoiceKey(f.data.windows[0])}}));
+  expect(screen.getByLabelText('ウィンドウ余白 左（px）')).toHaveValue(0);
+  expect(screen.getByText('表示中')).toBeVisible();
 });
 it('dispatches the PC display test on click and reports it through the common notice', async () => {
   const f = readyAutoStartFixture();
@@ -590,7 +1003,7 @@ it('dispatches the PC display test on click and reports it through the common no
   await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled', 'true'));
   button.focus();
   fireEvent.click(button);
-  expect(f.request).toHaveBeenCalledWith('test', undefined);
+  expect(f.request).toHaveBeenCalledWith('test', { group:'point' });
   await waitFor(() => expect(f.onNotice).toHaveBeenCalledWith('テスト演出を送信しました。', 'success'));
   expect(document.activeElement).toBe(button);
 });
@@ -701,7 +1114,7 @@ it('allows automatic target selection without a preview, and publishes through a
   const blocked=screen.getByLabelText('公開時にPC表示も開始する');await waitFor(()=>expect(blocked).not.toHaveAttribute('aria-disabled','true'));await act(async()=>{fireEvent.click(blocked);});expect(empty.request).toHaveBeenCalledWith('auto-start',{enabled:true});first.unmount();
   const f=readyAutoStartFixture();render(<ListenerReactionsPanel {...f}/>);await waitFor(()=>expect(screen.getByAltText('範囲を指定するOBS映像の静止画')).toBeInTheDocument());
   const checkbox=screen.getByLabelText('公開時にPC表示も開始する');checkbox.focus();await act(async()=>{fireEvent.click(checkbox);});expect(checkbox).toBeChecked();expect(document.activeElement).toBe(checkbox);
-  expect(f.request).toHaveBeenCalledWith('auto-start',{enabled:true});await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'リスナーページを公開'}));});
+  expect(f.request).toHaveBeenCalledWith('auto-start',{enabled:true});await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'ページを公開'}));});
   expect(f.request).toHaveBeenCalledWith('publish',undefined);expect(f.request.mock.calls.some(([action])=>action==='start')).toBe(false);
 });
 it('keeps failed automatic opt-in off and retains the control focus',async()=>{
@@ -760,7 +1173,7 @@ it('ignores a cancelled detection response after manual edits and continues auto
   f.data.frame={id:'frame',capturedAt:Date.now(),validForMs:12000,width:640,height:360,canvasWidth:1920,canvasHeight:1080,generation:0,url:'/frame.jpg?id=frame'};
   f.request.mockImplementation((action,body)=>action==='detect'?new Promise((_resolve,reject)=>{fail=reject;}):normal(action,body));
   render(<ListenerReactionsPanel {...f}/>);await waitFor(()=>expect(screen.getByAltText('範囲を指定するOBS映像の静止画')).toBeInTheDocument());
-  fireEvent.click(screen.getByRole('button',{name:'自動で合わせる'}));await waitFor(()=>expect(fail).toBeTypeOf('function'));vi.useFakeTimers();
+  fireEvent.click(screen.getByRole('button',{name:'OBSから自動判定'}));await waitFor(()=>expect(fail).toBeTypeOf('function'));vi.useFakeTimers();
   fireEvent.change(screen.getByLabelText('ウィンドウ余白 左（px）'),{target:{value:'12'}});await act(async()=>{fail(new Error('取消済みの判定結果'));});
   await act(()=>vi.advanceTimersByTimeAsync(500));expect(f.data.settings.insets.left).toBe(12);expect(screen.queryByText('取消済みの判定結果')).toBeNull();
 });

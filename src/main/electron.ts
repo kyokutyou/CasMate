@@ -42,6 +42,7 @@ import { MobilePublicationServerManager } from './server/mobile-lan-server';
 import { ObsControlController } from './obs/obs-control-controller';
 import { ObsControlStore } from './obs/obs-control-store';
 import { ObsSourceRegistrationController } from './obs/obs-source-registration-controller';
+import { measureClockSource } from './obs/measure-clock-source';
 import { ObsSourceTestController } from './obs/obs-source-test-controller';
 import { ElectronAudioPlayer } from './speech/electron-audio-player';
 import { FfmpegTranscoder } from './speech/ffmpeg-transcoder';
@@ -247,6 +248,7 @@ async function startApplication() {
   if (quitting) { await reactions.shutdown(); return; }
   let port = loaded.settings.application.port;
   obsSources = new ObsSourceRegistrationController({
+    measureClock: measureClockSource,
     obs: obsControl, baseUrl: () => 'http://127.0.0.1:' + port,
     smartphone: () => smartphone, onState: value => state?.setObsSourceRegistrationState(value),
   });
@@ -532,7 +534,7 @@ function createCharacterSettingsWindow() {
   return window;
 }
 
-function createObsDesignWindow(target: 'comments' | 'speech') {
+function createObsDesignWindow(target: import('../shared/obs-design-bridge').ObsDesignTarget) {
   const saved = state?.snapshot().settings.application.obsDesignWindow ?? { width: 1200, height: 820 };
   const window = createNativeObsDesignWindow({ baseUrl, bounds: { ...visibleBounds(saved), maximized: saved.maximized },
     icon: appIconPath(), preload: join(__dirname, 'obs-design-preload.js') }, target);

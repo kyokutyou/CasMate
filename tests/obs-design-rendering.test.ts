@@ -24,11 +24,11 @@ it('実際の編集ウィンドウで両配色・拡大・狭幅・保存失敗�
     const html = join(directory, 'index.html');
     await writeFile(html, `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="harness.css"><div id="root"></div><script id="fixture-data" type="application/json">${JSON.stringify(obsRegistrationSnapshot()).replaceAll('<', '\\u003c')}</script><script src="harness.js"></script>`);
     const result = await runElectronFixture('tests/fixtures/obs-design-electron.mjs', html, directory, [resolve('tmp/obs-design-captures')], 150000);
-    expect(result.stdout, result.stderr).toContain('PASS: 16 OBS design layout and input checks; native singleton');
+    expect(result.stdout, result.stderr).toContain('PASS: 18 OBS design layout and input checks; native singleton');
     const browser = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
     expect(browser).toBeTruthy();
     const native = await promisify(execFile)(process.execPath, [resolve('tests/fixtures/management-studio-native-browser.mjs'), browser!, html, resolve('tmp/obs-design-captures'), '--obs-design-only'], { cwd: directory, windowsHide: true, timeout: 150000 });
-    expect(native.stdout, native.stderr).toContain('PASS: 16 OBS design native browser checks; zero HTTP(S) requests');
+    expect(native.stdout, native.stderr).toContain('PASS: 18 OBS design native browser checks; zero HTTP(S) requests');
   } finally {
     if (basename(directory).startsWith('casmate-design-rendering-') && resolve(directory).startsWith(resolve(tmpdir()))) {
       await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

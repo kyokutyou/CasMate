@@ -1,4 +1,4 @@
-import type { Target } from '../../shared/obs-style';
+import type { ObsDesignTarget as Target } from '../../shared/obs-design-bridge';
 let browserEditor: Window | null = null;
 export function openObsDesignBrowser(target: Target) {
   if (browserEditor && !browserEditor.closed) { browserEditor.postMessage({ target }, location.origin); browserEditor.focus(); return; }

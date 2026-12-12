@@ -1,0 +1,36 @@
+.obs-settings-registration {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 18px;
+  margin-block-start: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--studio-line);
+  border-radius: 10px;
+  background: var(--studio-panel);
+  overflow-wrap: anywhere;
+}
+
+.management-body .obs-settings-registration h2 { margin: 0 0 4px; }
+.obs-settings-registration p { margin: 0; color: var(--studio-muted); font-size: var(--management-font-secondary); }
+
+.management-shell .obs-settings-registration button.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: max(40px, var(--management-control-height));
+  max-width: 100%;
+  padding: 6px 14px;
+  background: var(--studio-accent);
+  color: var(--studio-accent-text);
+  white-space: normal;
+}
+
+.obs-settings-registration button svg { flex: none; }
+.obs-settings-registration button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+
+@media (max-width: 420px) {
+  .obs-settings-registration { grid-template-columns: minmax(0, 1fr); padding-inline: 14px; }
+  .obs-settings-registration button { justify-self: start; }
+}

@@ -1,6 +1,69 @@
 import assert from 'node:assert/strict';
 import { verifyObsOverlayTest } from './obs-overlay-test-checks.mjs';
 
+// Runs inside the actual editor's renderer on both Electron and Chromium.
+function inspectClockPaint(host) {
+  const canvas = host.shadowRoot.querySelector('canvas');
+  if (!canvas || !canvas.getBoundingClientRect().width || !canvas.getBoundingClientRect().height) return null;
+  const sample = document.createElement('canvas');
+  sample.width = 36;
+  sample.height = 17;
+  const context = sample.getContext('2d');
+  context.drawImage(canvas, 0, 0, sample.width, sample.height);
+  const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+  const colors = new Set();
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] > 0) colors.add(pixels[i] << 16 | pixels[i + 1] << 8 | pixels[i + 2]);
+  }
+  return { colors: colors.size, image: sample.toDataURL() };
+}
+
+async function verifyClockPresets({ evaluate, resize, settle, tab, capture }) {
+  const presets = [
+    ['astral', '星図儀'], ['flip', 'パタパタ時計'], ['tide', '潮の硝子'],
+    ['botanical', '花ごよみ'], ['rail', '深夜の発車標'],
+  ];
+  const group = '#design-editor-panel-clock-presets .preset-buttons';
+  const stage = '#design-panel-clock .editor-preview-stage';
+  const cards = () => evaluate(`Array.from(document.querySelectorAll('${group} .preset-card'), card => ({
+    name: card.querySelector('button').getAttribute('aria-label'),
+    paint: (${inspectClockPaint})(card.querySelector('.preset-thumbnail'))
+  })).filter(card => card.paint)`);
+  const preview = () => evaluate(`(${inspectClockPaint})(document.querySelector('${stage}'))`);
+  await resize(1200, 820);
+  await tab('presets');
+  const thumbnails = await cards();
+  assert.deepEqual(thumbnails.map(card => card.name), presets.map(([, name]) => name));
+  assert.ok(thumbnails.every(card => card.paint.colors > 4), 'every motion thumbnail paints visible artwork');
+  assert.equal(new Set(thumbnails.map(card => card.paint.image)).size, presets.length, 'the five faces are distinct');
+  for (const [id] of presets) {
+    await evaluate(`document.querySelector('${group} [data-preset="${id}"] button').click()`);
+    await settle();
+    assert.equal(await evaluate('designHarness.snapshot().settings.application.obsClock.design.animation'), id);
+    assert.ok((await preview())?.colors > 4, 'live preview paints the applied ' + id + ' face');
+  }
+  assert.deepEqual(await cards(), thumbnails, 'preset cards keep their fixed sample while the main preview runs');
+  for (const width of [1200, 560]) {
+    await resize(width, 820);
+    await evaluate(`document.querySelector('${stage}').scrollIntoView({block:'center'})`);
+    await settle();
+    const bounds = await evaluate(`(() => {
+      const host = document.querySelector('${stage}');
+      const box = host.getBoundingClientRect(), face = host.shadowRoot.querySelector('canvas').getBoundingClientRect();
+      return { left: face.left - box.left, right: box.right - face.right,
+        top: face.top - box.top, bottom: box.bottom - face.bottom, width: face.width, height: face.height };
+    })()`);
+    assert.ok(bounds.width > 0 && bounds.height > 0 && [bounds.left, bounds.right, bounds.top, bounds.bottom].every(n => n >= -1),
+      'clock fits the preview at ' + width + 'px: ' + JSON.stringify(bounds));
+    if (capture) {
+      await capture(`obs-clock-motion-preview-${width}.png`);
+      await evaluate(`document.querySelector('${group} [data-preset="tide"]').scrollIntoView({block:'center'})`);
+      await settle();
+      await capture(`obs-clock-motion-presets-${width}.png`);
+    }
+  }
+}
+
 export async function verifyObsDesign({ evaluate, resize, capture, pressKey, clickSpinner, requestClose, resetCloseWarning }) {
   // Keep the real 500ms autosave debounce; wait for its visible result instead
   // of sleeping after every layout, scroll, retry and save operation.
@@ -248,5 +311,28 @@ export async function verifyObsDesign({ evaluate, resize, capture, pressKey, cli
     }
   }
   await tab('adjust');
-  return count + 6;
+  await evaluate("document.getElementById('design-tab-clock').click()");
+  await settle();
+  const hiddenDigitWidth = await evaluate(`document.querySelector('#design-editor-panel-clock-presets .preset-thumbnail')
+    .shadowRoot.querySelector('.obs-clock-time').style.getPropertyValue('--clock-digit')`);
+  assert.ok(parseFloat(hiddenDigitWidth) > 0, 'clock preset measures its font while the presets tab is hidden');
+  for (const width of [1200, 560]) {
+    await resize(width, 820);
+    await settle();
+    const { top, right, scale } = await evaluate(`(() => {
+      const host = document.querySelector('#design-panel-clock .editor-preview-stage');
+      const bounds = host.getBoundingClientRect();
+      const clock = host.shadowRoot.querySelector('time');
+      const rect = clock.getBoundingClientRect();
+      return { top: rect.top - bounds.top, right: bounds.right - rect.right,
+        scale: new DOMMatrix(getComputedStyle(clock.parentElement).transform).a };
+    })()`);
+    assert.ok(Math.abs(top - 24 * scale) <= 1 && Math.abs(right - 24 * scale) <= 1,
+      `clock preview anchors to both upper-right edges at ${width}px: top=${top}, right=${right}, scale=${scale}`);
+  }
+  await verifyClockPresets({ evaluate, resize, settle, tab, capture });
+  await resize(1200, 820);
+  await evaluate("document.getElementById('design-tab-speech').click()");
+  await settle();
+  return count + 8;
 }

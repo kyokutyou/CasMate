@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { clockDensities, clockSourceCss, compactClockCss, motionClockRasterLimit, storedClockDensity, type ClockSourceSize } from '../../shared/obs-clock';
 import {
   obsOverlayDefinitions,
   type ObsSourceAddRequest, type ObsSourceCandidate, type ObsSourceContext, type ObsSourceOperation,
@@ -40,6 +41,7 @@ interface Job {
 }
 
 export interface ObsSourceRegistrationOptions {
+  measureClock: (url: string) => Promise<ClockSourceSize>;
   obs: Pick<ObsControlController, 'sourceReader' | 'acquireSourceRegistration'>;
   baseUrl: () => string;
   smartphone?: () => Pick<SmartphoneController, 'snapshot' | 'obsInput'> | null;
@@ -312,17 +314,50 @@ export class ObsSourceRegistrationController {
     return (await this.treeItems(reader, sceneUuid)).find(item => item.uuid === inputUuid) ?? null;
   }
 
-  private async register(reader: ObsSourceSession, inventory: Inventory, request: ObsSourceAddRequest, job: Job): Promise<void> {
-    const { candidates, incompatible, canvas } = inventory.context;
-    const selected = request.inputUuid ? candidates.find(input => input.uuid === request.inputUuid)
+  private selectInput({ candidates, incompatible }: ObsSourceContext, inputUuid?: string) {
+    const selected = inputUuid ? candidates.find(input => input.uuid === inputUuid)
       : candidates.length === 1 ? candidates[0] : undefined;
-    if (request.inputUuid && !selected) throw invalid('選択したソースはこの対象に適合しません。候補を再取得してください。');
+    if (inputUuid && !selected) throw invalid('選択したソースはこの対象に適合しません。候補を再取得してください。');
     if (candidates.length > 1 && !selected) {
       throw new ObsSourceRegistrationError(409, 'OBS_SOURCE_SELECTION_REQUIRED', '同じ入力のソースが複数あります。使用するOBSソースを選択してください。');
     }
     if (!selected && incompatible.length > 0) {
       throw new ObsSourceRegistrationError(409, 'OBS_SOURCE_INCOMPATIBLE', '同じ入力の既存ソースの設定が適合しません。OBSで設定を確認してください。');
     }
+    return selected;
+  }
+
+  private async clockDensity(reader: ObsSourceSession, inputUuid: string) {
+    const css = record((await reader.request('GetInputSettings', { inputUuid })).inputSettings).css;
+    const stylesheet = typeof css === 'string' ? css.replaceAll('\r\n', '\n') : '';
+    return storedClockDensity(stylesheet) ?? (stylesheet.includes(compactClockCss) ? 1 : undefined);
+  }
+
+  private async register(reader: ObsSourceSession, inventory: Inventory, request: ObsSourceAddRequest, job: Job): Promise<void> {
+    let measuredClock: ClockSourceSize | undefined;
+    if (request.target.kind === 'overlay' && request.target.overlay === 'clock') {
+      const selected = this.selectInput(inventory.context, request.inputUuid);
+      const alreadyPresent = selected && inventory.context.presentInputUuids.includes(selected.uuid);
+      if (!alreadyPresent && (!selected || await this.clockDensity(reader, selected.uuid) !== undefined)) {
+        try {
+          measuredClock = await this.options.measureClock(job.definition.input);
+          if (!dimension(measuredClock.width) || !dimension(measuredClock.height) ||
+            !Number.isFinite(measuredClock.top) || !Number.isFinite(measuredClock.right)) throw malformed();
+        } catch {
+          throw new ObsSourceRegistrationError(503, 'OBS_CLOCK_SIZE_UNAVAILABLE', '日時の表示サイズを取得できませんでした。もう一度追加してください。');
+        }
+        // OBS can add or change inputs while the separate renderer measures the clock.
+        inventory = await this.inventory(reader, request.target, job.definition);
+        if (inventory.context.collection !== request.collection || inventory.context.currentSceneUuid !== request.sceneUuid) throw changed();
+      }
+    }
+    await this.registerInput(reader, inventory, request, job, measuredClock);
+  }
+
+  private async registerInput(reader: ObsSourceSession, inventory: Inventory, request: ObsSourceAddRequest, job: Job,
+    measuredClock?: ClockSourceSize): Promise<void> {
+    const { canvas } = inventory.context;
+    const selected = this.selectInput(inventory.context, request.inputUuid);
     job.desiredTransform = placement(canvas.width, canvas.height);
     if (selected) {
       job.operation.inputUuid = selected.uuid;
@@ -338,6 +373,21 @@ export class ObsSourceRegistrationController {
       // Validate the scene tree before any write, including corrupt/cyclic nested scenes.
       await this.find(reader, request.sceneUuid, request.sceneUuid);
     }
+    let clockRaster: ReturnType<typeof newClockRaster> | undefined;
+    if (request.target.kind === 'overlay' && request.target.overlay === 'clock') {
+      // Existing full-canvas/manual inputs keep their own viewport and internal margins.
+      const storedDensity = selected ? await this.clockDensity(reader, selected.uuid) : undefined;
+      let clockSize: ClockSourceSize | undefined;
+      if (!selected || storedDensity !== undefined) {
+        if (!measuredClock) throw changed();
+        clockSize = measuredClock;
+        if (!selected) clockRaster = newClockRaster(clockSize);
+      }
+      const density = storedDensity ?? clockRaster?.density ?? 1;
+      Object.assign(job.desiredTransform, { alignment: 6, positionX: canvas.width - (clockSize?.right ?? 0),
+        positionY: clockSize?.top ?? 0, scaleX: 1 / density, scaleY: 1 / density,
+        boundsType: 'OBS_BOUNDS_NONE', boundsWidth: 1, boundsHeight: 1 });
+    }
     const beforeItems = new Set((await this.items(reader, request.sceneUuid)).map(item => item.id));
     await this.collection(reader, request.collection);
     let response: Record<string, unknown>;
@@ -349,7 +399,8 @@ export class ObsSourceRegistrationController {
     } else {
       this.phase(job, 'creatingInput', 'OBSにソースを作成しています。');
       job.createdSettings = inventory.definition.kind === 'browser_source'
-        ? { is_local_file: false, url: inventory.definition.input, width: canvas.width, height: canvas.height }
+        ? { is_local_file: false, url: inventory.definition.input, width: clockRaster?.width ?? canvas.width,
+          height: clockRaster?.height ?? canvas.height, ...(clockRaster && { css: clockSourceCss(clockRaster.density) }) }
         : { is_local_file: false, input: inventory.definition.input, input_format: 'mpegts', seekable: false, close_when_inactive: false };
       response = await this.mutate(reader, job, 'CreateInput', {
         sceneUuid: request.sceneUuid, inputName: unusedName('きゃすメイト ' + job.definition.title, inventory.names),
@@ -506,6 +557,19 @@ function effectiveSettings(definition: Definition, defaults: Record<string, unkn
   return { input_format: '', seekable: false, close_when_inactive: false, is_local_file: definition.kind === 'ffmpeg_source',
     ...defaults, ...individual };
 }
+function newClockRaster(size: ClockSourceSize) {
+  if (size.animated) {
+    const limit = motionClockRasterLimit;
+    const density = Math.min(2, limit.width / size.width, limit.height / size.height);
+    // Round the viewport outwards so fitting the artwork never trims the chosen logical size.
+    return { density, width: Math.ceil(Math.min(limit.width, size.width * density)),
+      height: Math.ceil(Math.min(limit.height, size.height * density)) };
+  }
+  const longest = Math.max(size.width, size.height);
+  const density = clockDensities.find(value => longest * value <= 4096) ?? 1;
+  return { density, width: size.width * density, height: size.height * density };
+}
+
 function placement(width: number, height: number): Transform {
   return { positionX: width / 2, positionY: height / 2, rotation: 0, scaleX: 1, scaleY: 1, alignment: 0,
     boundsAlignment: 0, boundsType: 'OBS_BOUNDS_SCALE_INNER',

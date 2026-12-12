@@ -1,18 +1,30 @@
-import type { ReactionFrame, ReactionRegion, ReactionWindow } from '../../shared/listener-reactions';
+import type { ReactionCapturePreference, ReactionFrame, ReactionRegion, ReactionWindow } from '../../shared/listener-reactions';
+import type { ReactionFrameReference } from './reaction-frames';
 import type { ReactionDependencies, ReactionRangeRead, ReactionRangeRecovery, ReactionWindowClass } from './reaction-range';
 
 export type MonitorPin = { id: string; context?: string };
-export type FollowOrigin = { context: string; monitor?: MonitorPin };
-export type RunningTarget = { id: string; pid: number; displayGeometry?: string; fingerprint?: string };
+export type ManualMonitorCapture = { context: string; scene: string; preference: ReactionCapturePreference & { monitor: string } };
+export type FollowOrigin = { context: string; monitor?: MonitorPin; selectedScenesOnly?: boolean; manualMonitor?: ManualMonitorCapture };
+export type WindowCaptureEvidence = { leaf:ReactionDependencies['items'][number]; fingerprint:string; pathKey?:string };
+export type WindowSource = { evidence?:WindowCaptureEvidence };
+export type RunningTarget = { id: string; pid: number; displayGeometry?: string; fingerprint?: string; manualMonitor?: ManualMonitorCapture; explicitWindow?: boolean; windowSource?:WindowSource; windowSize?:Pick<ReactionWindow,'width'|'height'> };
 type DisplayCanvas = Pick<ReactionFrame, 'canvasWidth' | 'canvasHeight'>;
 export type EditResume = {
+  reference?: ReactionFrameReference;
+  noticeRevision?: number;
   generation: number;
   targetKey: string;
   targetId?: string;
   pid?: number;
   geometry?: string;
+  windowSize?: Pick<ReactionWindow,'width'|'height'>;
   dependencies?: ReactionDependencies;
   fingerprint?: string;
+  manualMonitor?: ManualMonitorCapture;
+  explicitWindow?: boolean;
+  windowSource?: WindowSource;
+  selectedScenesOnly?: boolean;
+  captureSleep?: { reduced?:boolean; restored:boolean; windowChangeSeen:boolean; since:number; visibleSince?:number; nextProbe:number; probing?:boolean };
 };
 
 export type RangeRecovery = { classes: ReactionWindowClass[]; signature: string; obs?: ReactionRangeRecovery };
@@ -51,7 +63,10 @@ export type AutomaticStart = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-type EditPhase = { kind: 'editing' | 'confirmation'; resume: EditResume; preparation?: Promise<void> };
+export type EditWait = { reason:'image' | 'inventory' | 'restore'; target:RunningTarget } |
+  { reason:'size'; target:RunningTarget; ready:(window:ReactionWindow) => boolean } |
+  { reason:'preparation'; target:RunningTarget; notBefore:number; deadline:number; ready:() => boolean };
+export type EditPhase = { kind: 'editing' | 'confirmation' | 'target' | 'retry'; resume: EditResume; preparation?: Promise<void>; preparationBudget?: number; preparing?: { target:RunningTarget; deadline:number; retire:() => void }; waiting?: EditWait; retried?:boolean; workFinishedAt?:number; fallback?:{fingerprint:string;pathKey?:string}; checkSize?:(window:ReactionWindow) => void; reselected?: boolean };
 type Phase = { kind: 'stopped' } | EditPhase |
   { kind: 'starting'; attempt: AutomaticStart; follow?: FollowOrigin } |
   { kind: 'recovering'; wait: RecoveryWait; follow: FollowOrigin } |
@@ -67,7 +82,7 @@ export class ReactionDesktopSession {
 
   get epoch() { return this.revision; }
   get edit() {
-    return this.phase.kind === 'editing' || this.phase.kind === 'confirmation' ? this.phase : undefined;
+    return this.phase.kind === 'editing' || this.phase.kind === 'confirmation' || this.phase.kind === 'target' || this.phase.kind === 'retry' ? this.phase : undefined;
   }
   get attempt() { return this.phase.kind === 'starting' ? this.phase.attempt : undefined; }
   get display() { return this.phase.kind === 'displaying' ? this.phase : undefined; }
@@ -79,6 +94,7 @@ export class ReactionDesktopSession {
   }
 
   private transition(phase: Phase) {
+    this.edit?.preparing?.retire();
     clearTimeout(this.attempt?.timer);
     this.phase = phase;
   }
@@ -89,7 +105,9 @@ export class ReactionDesktopSession {
   }
 
   editRange(resume: EditResume, kind: EditPhase['kind']) {
-    this.transition({ kind, resume });
+    const edit: EditPhase = { kind, resume };
+    this.transition(edit);
+    return edit;
   }
 
   markManualPreparation() {
@@ -102,16 +120,29 @@ export class ReactionDesktopSession {
     };
   }
 
-  prepareEditedRange(edit: EditPhase, prepare: (current: () => boolean) => Promise<void>, timeout: () => Error) {
+  prepareEditedRange(edit: EditPhase, target: RunningTarget, prepare: (current: () => boolean) => Promise<void>, timeout: () => Error) {
     if (edit.preparation) return edit.preparation;
-    const deadline = this.now() + 16_000;
+    const budget = edit.preparationBudget ?? 16_000;
+    if (budget <= 0) { edit.workFinishedAt = this.now(); return Promise.reject(timeout()); }
+    const deadline = this.now() + budget;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const current = () => this.edit === edit && this.now() < deadline;
+    const current = () => {
+      if (this.edit !== edit) return false;
+      if (this.now() >= deadline) throw timeout();
+      return true;
+    };
     const expired = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(timeout()), 16_000);
+      timer = setTimeout(() => reject(timeout()), budget);
       timer.unref?.();
     });
-    edit.preparation = Promise.race([prepare(current), expired]).finally(() => clearTimeout(timer));
+    const retired = new Promise<void>(resolve => { edit.preparing = { target, deadline, retire:resolve }; });
+    delete edit.workFinishedAt;
+    const work = prepare(current).finally(() => { edit.workFinishedAt = this.now(); });
+    edit.preparation = Promise.race([work, expired, retired]).finally(() => {
+      clearTimeout(timer);
+      delete edit.preparing;
+      edit.preparationBudget = Math.max(0, deadline - this.now());
+    });
     return edit.preparation;
   }
 

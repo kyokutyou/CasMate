@@ -1,7 +1,8 @@
 import { scaleMarkerLayer } from './pointing.mjs';
+import { reactionSizeScale } from '../../../shared/listener-reactions.ts';
 import './range.css';
 
-export function placeArea(container, area, shape, canvasWidth=1920, {duration=4000,variant='',clip=null}={}) {
+export function placeArea(container, area, shape, canvasWidth=1920, {duration=4000,variant='',clip=null,sizeScale=1}={}) {
   if (!area || !['ellipse','rectangle'].includes(shape) || ![area.x,area.y,area.width,area.height].every(Number.isFinite) || area.width < .01 || area.height < .01 || area.x < 0 || area.y < 0 || area.x+area.width > 1.000001 || area.y+area.height > 1.000001) return null;
   scaleMarkerLayer(container,canvasWidth);
   if (!variant) {
@@ -9,6 +10,7 @@ export function placeArea(container, area, shape, canvasWidth=1920, {duration=40
     while (accepted.length >= 3) accepted.shift().remove();
   }
   const wrapper=document.createElement('div');wrapper.className='range-marker';
+  wrapper.style.fontSize=`${reactionSizeScale(sizeScale)}em`;
   const canvas=document.createElementNS('http://www.w3.org/2000/svg','svg');canvas.classList.add('range-canvas');
   const outline=document.createElementNS('http://www.w3.org/2000/svg',shape==='ellipse'?'ellipse':'rect');outline.classList.add('range-outline');
   if(variant)wrapper.classList.add(variant);
